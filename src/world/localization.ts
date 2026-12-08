@@ -65,7 +65,7 @@ const staticZh: Record<string, string> = {
   "Military Upkeep Shortage": "军费不足", "Military Supply Shortage": "军需不足", "War Ended": "战争结束",
   "Nation Defeated": "国家灭亡", "Military Disbanded": "军队裁撤", "Recruitment Completed": "征兵完成",
   "City Developed": "城市发展", "Army Group Created": "军团建立", "Army Group Ordered": "军团接令",
-  "Army Group Moved": "军团抵达", "Army Groups Merged": "军团合并", "Battle Won": "战斗胜利",
+  "Army Group Moved": "军团抵达", "Army Group Withdrawn": "军团撤回", "Army Groups Merged": "军团合并", "Battle Won": "战斗胜利",
   "Battle Held": "守住战场", "Province Occupied": "省份被占领", "Capital Lost": "首都失守", "City Lost": "城市失守",
   "Defeated Nation": "已亡国家", "Defeated At": "亡国时间", "Destroyed By": "灭国者",
   "Alliance Request": "结盟请求", "Peace Offer": "和平提议", "Vassalage Demand": "臣服要求", "Vassalage Offer": "附庸提议",
@@ -102,7 +102,20 @@ const staticZh: Record<string, string> = {
   "The same settings and seed will generate the same starting world.": "相同的设置与种子将生成相同的初始世界。",
   "Nation Count": "国家数量", "City Count": "城市数量", "World Preview": "世界预览",
   "Generate World": "生成世界", "2–12 nations": "2–12 个国家",
+  "Simulation controls": "回合控制", "Surviving Nations": "存续国家", "Save Game": "保存游戏",
+  "Continue Game": "继续游戏", "Game saved in this browser.": "游戏已保存到当前浏览器。",
+  "The local save could not be read.": "无法读取本地存档。",
+  "The game could not be saved in this browser.": "无法在当前浏览器中保存游戏。",
+  "The turn could not be completed.": "本回合未能完成。", "Event Type": "事件类型",
+  "All Events": "全部事件", "Recent Events": "近期事件", "No matching events": "没有符合筛选条件的事件",
+  Intelligence: "情报", "Map navigation": "地图导航", "Zoom in": "放大", "Zoom out": "缩小", "Fit Map": "显示全图",
+  "Map rendering is unavailable.": "地图渲染暂不可用。", "Last Turn’s Tribute": "上回合贡赋",
+  "Loading world map…": "正在加载世界地图…",
+  "Received from": "收到贡赋，来自", "Paid to": "已进贡，交给",
 };
+
+const staticTranslationsByLength = Object.entries(staticZh).sort(([a], [b]) => b.length - a.length);
+const worldNameTranslations = new WeakMap<World, NamedEntity[]>();
 
 const phraseZh: Array<[RegExp, string]> = [
   [/Year (\d+), Month (\d+)/g, "第$1年 第$2月"], [/Turn (\d+)/g, "第$1回合"],
@@ -114,9 +127,19 @@ const phraseZh: Array<[RegExp, string]> = [
   [/(\d+) tiles/g, "$1格"],
   [/(\d+) deployed/g, "已部署$1名"], [/(\d+) assigned/g, "已分配$1项"],
   [/\/month/g, "/月"], [/\/mo\b/g, "/月"], [/Ready /g, "完成于"], [/Started /g, "始于"], [/Expires /g, "到期于"],
-  [/Review /g, "复核于"], [/Score /g, "战果"], [/front /g, "前线"], [/gold/g, "金币"], [/resources/g, "资源"],
+  [/Review /g, "复核于"], [/Score /g, "战果"], [/front /g, "前线"],
   [/Attitude /g, "态度 "], [/Level /g, "等级 "], [/Active in /g, "将在"], [/ tribute/g, " 朝贡"],
   [/No immediate tense border target or insufficient army density\./g, "暂无紧张边境目标，或军队密度不足。"],
+  [/No eligible border rival or insufficient military readiness\./g, "暂无合适的接壤对手，或军队尚未做好准备。"],
+  [/Military plans focus on a single rival\./g, "当前军事计划集中于一个对手。"],
+  [/Current military strength is sufficient to challenge a hostile neighbor\./g, "当前军力足以挑战敌对邻国。"],
+  [/Military strength favors expansion against a neutral border rival\./g, "对接壤的中立对手拥有军力优势，可以考虑扩张。"],
+  [/A stronger friendly nation can offer protection from hostile rivals\./g, "可寻求强大友好国家的庇护，以应对敌对对手。"],
+  [/The army is exhausted and needs time to recover\./g, "军队已疲惫不堪，需要时间恢复。"],
+  [/The campaign has stalled and further fighting offers little gain\./g, "战事陷入僵局，继续作战难有收益。"],
+  [/A truce would secure the gains made in this war\./g, "停战可以巩固目前取得的战果。"],
+  [/City upgrades take priority while there is room to develop\./g, "优先升级仍可发展的城市。"],
+  [/Urban investment now favors population growth\./g, "城市投资现已转向人口增长。"],
   [/Reserves are thin, so the economy is conserving gold and resources\./g, "储备不足，经济政策将节省金币与资源。"],
   [/The army is dense enough to seek a direct confrontation\./g, "军队密度足以寻求正面对抗。"],
   [/Urban control is low compared with territorial size\./g, "相对领土规模，城市控制力偏低。"],
@@ -144,6 +167,7 @@ const phraseZh: Array<[RegExp, string]> = [
   [/(\d+) (.+) finished training in (.+)\./g, "$3完成$1名$2的训练。"],
   [/(.+) invested surplus resources to develop (.+) to level (\d+)\./g, "$1投入富余资源，将$2发展至$3级。"],
   [/(.+) redirected an army group toward (.+)\./g, "$1命令军团转向$2。"], [/(.+) army group reached (.+)\./g, "$1的军团抵达$2。"],
+  [/(.+) withdrew an army group to (.+)\./g, "$1将一支军团撤回$2。"],
   [/(.+) formed an army group for (.+) from (.+) and ordered it toward (.+)\./g, "$1从$3组建执行$2任务的军团，并命令其前往$4。"],
   [/(\d+) army groups merged in the same province\./g, "$1支军团在同一省份合并。"],
   [/(.+) occupied (.+), taking control of its land and resources from (.+)\./g, "$1占领$2，从$3手中夺取其土地与资源。"],
@@ -155,6 +179,7 @@ const phraseZh: Array<[RegExp, string]> = [
   [/(.+) won the battle for (.+) against (.+)\. Attack (\d+), defense (\d+)\./g, "$1在$2击败$3。进攻$4，防御$5。"],
   [/(.+) failed the battle for (.+) against (.+)\. Attack (\d+), defense (\d+)\./g, "$1未能攻下$2，守军来自$3。进攻$4，防御$5。"],
   [/ Accepted$/g, " 已接受"], [/ Created$/g, " 已发出"], [/ Expired$/g, " 已过期"], [/ Rejected$/g, " 已拒绝"],
+  [/gold/g, "金币"], [/resources/g, "资源"],
   [/No active /g, "暂无生效的"], [/No /g, "无"], [/Unknown /g, "未知"],
 ];
 
@@ -165,12 +190,16 @@ export function localizeText(text: string, language: Language, world?: World) {
   const trailing = text.match(/\s*$/)?.[0] ?? "";
   let value = text.trim();
   if (world) {
-    const entities = [...world.nations, ...world.cities, ...world.provinces].sort((a, b) => b.nameEn.length - a.nameEn.length);
+    let entities = worldNameTranslations.get(world);
+    if (!entities) {
+      entities = [...world.nations, ...world.cities, ...world.provinces].sort((a, b) => b.nameEn.length - a.nameEn.length);
+      worldNameTranslations.set(world, entities);
+    }
     for (const entity of entities) value = value.split(entity.nameEn).join(entity.nameZh);
   }
   value = staticZh[value] ?? value;
   for (const [pattern, replacement] of phraseZh) value = value.replace(pattern, replacement);
-  for (const [english, chinese] of Object.entries(staticZh).sort(([a], [b]) => b.length - a.length)) {
+  for (const [english, chinese] of staticTranslationsByLength) {
     value = value.split(english).join(chinese);
   }
   return `${leading}${value}${trailing}`;

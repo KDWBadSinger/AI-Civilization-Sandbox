@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   buildDefaultNationModelConfig,
   loadNationModelConfigs,
@@ -25,7 +25,7 @@ type NationModelConfigurationProps = {
   world: World;
 };
 
-/** 渲染每个国家独立的第三方大模型与国家性格配置页面。 */
+/** 配置并测试每个国家的外部模型连接。 */
 export function NationModelConfiguration({
   backLabel = "Back to World",
   language,
@@ -38,11 +38,18 @@ export function NationModelConfiguration({
   const [isDirty, setIsDirty] = useState(false);
   const [saveState, setSaveState] = useState<"idle" | "saved" | "error">("idle");
   const [connectionState, setConnectionState] = useState<ConnectionState>({ kind: "idle" });
+  const connectionRevision = useRef(0);
+  const zh = language === "zh";
   const selectedNation = useMemo(
     () => world.nationById.get(selectedNationId),
     [selectedNationId, world.nationById],
   );
   const selectedConfig = configs[selectedNationId];
+
+  const clearConnectionState = () => {
+    connectionRevision.current += 1;
+    setConnectionState({ kind: "idle" });
+  };
 
   const updateSelectedConfig = <Key extends keyof NationModelConfig>(
     key: Key,
@@ -54,13 +61,13 @@ export function NationModelConfiguration({
     }));
     setIsDirty(true);
     setSaveState("idle");
-    setConnectionState({ kind: "idle" });
+    clearConnectionState();
   };
 
   const handleSelectNation = (nationId: string) => {
     setSelectedNationId(nationId);
     setIsKeyVisible(false);
-    setConnectionState({ kind: "idle" });
+    clearConnectionState();
   };
 
   const handleSave = () => {
@@ -81,16 +88,18 @@ export function NationModelConfiguration({
     }));
     setIsDirty(true);
     setSaveState("idle");
-    setConnectionState({ kind: "idle" });
+    clearConnectionState();
   };
 
   const handleTestConnection = async () => {
     if (!selectedConfig || connectionState.kind === "testing") return;
+    const revision = ++connectionRevision.current;
     setConnectionState({ kind: "testing" });
     try {
       await testNationModelConnection(selectedConfig);
-      setConnectionState({ kind: "success" });
+      if (revision === connectionRevision.current) setConnectionState({ kind: "success" });
     } catch (error) {
+      if (revision !== connectionRevision.current) return;
       setConnectionState({
         kind: "error",
         code: error instanceof ModelConnectionError ? error.code : "unknown",
@@ -112,8 +121,8 @@ export function NationModelConfiguration({
       <header className="modelConfigTopbar">
         <div>
           <p className="eyebrow">AI Civilization Sandbox</p>
-          <h1>Nation AI Configuration</h1>
-          <p>Configure an OpenAI-compatible model and a distinct national personality for every nation.</p>
+          <h1 translate="no">{zh ? "模型连接测试" : "Model Connection Test"}</h1>
+          <p translate="no">{zh ? "游戏回合由内置规则 AI 决策。此处可以保存并测试各国的外部模型连接。" : "Built-in AI rules run each game turn. You can save and test external model connections here."}</p>
         </div>
         <div className="modelConfigTopbarActions">
           {isDirty && <span className="unsavedBadge">Unsaved changes</span>}
@@ -130,6 +139,7 @@ export function NationModelConfiguration({
           <div className="modelConfigNationList">
             {world.nations.map((nation) => {
               const config = configs[nation.id];
+              const hasModelName = Boolean(config?.model.trim());
               return (
                 <button
                   className={selectedNationId === nation.id ? "active" : ""}
@@ -140,9 +150,9 @@ export function NationModelConfiguration({
                   <span className="nationColor" style={{ backgroundColor: nation.color }} />
                   <span>
                     <strong>{getLocalizedName(nation, language)}</strong>
-                    <small>{config?.enabled ? "External model enabled" : "Simulation AI"}</small>
+                    <small translate="no">{hasModelName ? (zh ? "已填写模型" : "Model specified") : (zh ? "待填写模型" : "Model name needed")}</small>
                   </span>
-                  <i className={config?.enabled ? "enabled" : ""} aria-hidden="true" />
+                  <i className={hasModelName ? "configured" : ""} aria-hidden="true" />
                 </button>
               );
             })}
@@ -156,14 +166,6 @@ export function NationModelConfiguration({
               <p>Selected Nation</p>
               <h2>{getLocalizedName(selectedNation, language)}</h2>
             </div>
-            <label className="modelEnabledControl">
-              <input
-                checked={selectedConfig.enabled}
-                onChange={(event) => updateSelectedConfig("enabled", event.target.checked)}
-                type="checkbox"
-              />
-              <span>Enable External Model</span>
-            </label>
           </div>
 
           <div className="modelConfigNotice">
@@ -226,7 +228,7 @@ export function NationModelConfiguration({
                 rows={9}
                 value={selectedConfig.personalityPrompt}
               />
-              <small>This prompt is sent as the system message before the game's structured decision request.</small>
+              <small translate="no">{zh ? "测试连接时会将这段内容作为系统提示词发送。" : "The connection test sends this prompt as the system message."}</small>
             </label>
           </div>
 

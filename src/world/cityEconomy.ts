@@ -1,5 +1,8 @@
-import { getTileMonthlyYield } from "./economy";
+import { addYield, getTileMonthlyYield, type ResourceTotals } from "./economy";
 import type { City, Terrain, World } from "./types";
+import { getWorldGeography } from "./worldGeography";
+
+export const maximumCityLevel = 5;
 
 export type CityEconomy = {
   population: number;
@@ -15,14 +18,33 @@ export type NationCityEconomy = {
   maxDefense: number;
 };
 
+type ProvinceOutput = { total: number; resources: Readonly<ResourceTotals> };
+const provinceOutputsByTiles = new WeakMap<World["tiles"], Map<string, ProvinceOutput>>();
+
+/** 复用地图固定的省份产出。省份的当前归属仍由结算时读取。 */
+export function getProvinceResourceOutput(world: World, provinceId: string): ProvinceOutput | undefined {
+  let outputs = provinceOutputsByTiles.get(world.tiles);
+  if (!outputs) {
+    outputs = new Map();
+    for (const [id, tiles] of getWorldGeography(world).tilesByProvince) {
+      const resources: ResourceTotals = {};
+      let total = 0;
+      for (const tile of tiles) {
+        const output = getTileMonthlyYield(tile);
+        if (!output) continue;
+        addYield(resources, output);
+        total += output.amount;
+      }
+      outputs.set(id, { total, resources });
+    }
+    provinceOutputsByTiles.set(world.tiles, outputs);
+  }
+  return outputs.get(provinceId);
+}
+
 export function calculateCityEconomy(city: City, world: World): CityEconomy {
-  const tile = world.tiles.find((worldTile) => worldTile.x === city.x && worldTile.y === city.y);
-  const provinceTiles = world.tiles.filter((worldTile) => worldTile.provinceId === city.provinceId);
-  const resourceOutput = provinceTiles.reduce((sum, provinceTile) => {
-    const yieldValue = getTileMonthlyYield(provinceTile);
-    return sum + (yieldValue?.amount ?? 0);
-  }, 0);
-  const terrain = tile?.terrain ?? "plain";
+  const terrain = getWorldGeography(world).tileByCoord.get(`${city.x},${city.y}`)?.terrain ?? "plain";
+  const resourceOutput = getProvinceResourceOutput(world, city.provinceId)?.total ?? 0;
   const terrainGold = terrainGoldBonus(terrain);
   const terrainDefense = terrainDefenseBonus(terrain);
   const capitalGold = city.isCapital ? 18 : 0;

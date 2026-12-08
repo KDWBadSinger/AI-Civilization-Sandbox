@@ -27,11 +27,114 @@ select {
 .appShell {
   display: grid;
   grid-template-columns: 300px minmax(0, 1fr) 320px;
+  grid-template-rows: auto minmax(0, 1fr);
   width: 100%;
   height: 100%;
   min-width: 0;
   overflow: hidden;
   background: #10161b;
+}
+
+.observerToolbar {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 20px;
+  min-width: 0;
+  padding: 10px 18px;
+  border-bottom: 1px solid #344346;
+  background: #162125;
+}
+
+.observerTime {
+  display: grid;
+  gap: 3px;
+  padding-right: 16px;
+  border-right: 1px solid #3c4948;
+}
+
+.observerTime > span,
+.observerIndicators {
+  color: #b5c5be;
+  font-size: 12px;
+}
+
+.observerTime strong {
+  color: #f0cf8d;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.observerIndicators {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.observerIndicators b {
+  color: #f0eee5;
+  font-variant-numeric: tabular-nums;
+}
+
+.observerPlayback,
+.observerMapModes,
+.observerSession,
+.mapNavigation {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.observerSession {
+  margin-inline-start: auto;
+}
+
+.observerToolbar button,
+.observerToolbar select,
+.mapNavigation button,
+.eventFilter select {
+  min-height: 34px;
+  padding: 4px 9px;
+  border: 1px solid #465454;
+  border-radius: 6px;
+  color: #eef3ec;
+  background: #233034;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.observerToolbar .observerPlay {
+  border-color: #d4aa62;
+  color: #171c1d;
+  background: #e3be78;
+  font-weight: 750;
+}
+
+.observerMapModes button[aria-pressed="true"] {
+  border-color: #8aba9f;
+  color: #e4f8ec;
+  background: #2f5548;
+}
+
+.observerToolbar button:disabled,
+.mapNavigation button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.observerToolbar :focus-visible,
+.mapNavigation :focus-visible,
+.eventFilter :focus-visible {
+  outline: 2px solid #f0cf8d;
+  outline-offset: 2px;
+}
+
+.observerStatus {
+  flex-basis: 100%;
+  margin: 0;
+  color: #f0cf8d;
+  font-size: 12px;
 }
 
 .appShell.panelCollapsed {
@@ -282,12 +385,12 @@ select {
   transform: translateY(-1px);
 }
 
-.menuPrimaryButton > span {
+.menuPrimaryButton > span[aria-hidden] {
   font-size: 21px;
   transition: transform 160ms ease;
 }
 
-.menuPrimaryButton:hover > span {
+.menuPrimaryButton:hover > span[aria-hidden] {
   transform: translateX(3px);
 }
 
@@ -576,8 +679,10 @@ select {
 
 .aiConfigEntry {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 4px 10px;
   width: 100%;
   margin-top: 14px;
   padding: 10px 12px;
@@ -753,7 +858,7 @@ select {
   background: #46544f;
 }
 
-.modelConfigNationList i.enabled {
+.modelConfigNationList i.configured {
   background: #70d8a7;
   box-shadow: 0 0 8px rgb(112 216 167 / 50%);
 }
@@ -769,7 +874,7 @@ select {
 
 .modelConfigNationHeader {
   display: grid;
-  grid-template-columns: 8px minmax(0, 1fr) auto;
+  grid-template-columns: 8px minmax(0, 1fr);
   align-items: center;
   gap: 14px;
   padding-bottom: 20px;
@@ -798,22 +903,6 @@ select {
 .modelConfigNationHeader h2 {
   margin-top: 3px;
   font-size: 24px;
-}
-
-.modelEnabledControl {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  color: #c8d8d0;
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.modelEnabledControl input {
-  width: 18px;
-  height: 18px;
-  accent-color: #5fbd91;
 }
 
 .modelConfigNotice {
@@ -1039,13 +1128,6 @@ select {
     overflow: visible;
   }
 
-  .modelConfigNationHeader {
-    grid-template-columns: 8px minmax(0, 1fr);
-  }
-
-  .modelEnabledControl {
-    grid-column: 2;
-  }
 }
 
 .mapArea {
@@ -1054,6 +1136,7 @@ select {
   min-height: 0;
   overflow: hidden;
   z-index: 0;
+  background: radial-gradient(ellipse at center, #38261c, #211713 65%, #17110f);
 }
 
 .eventPanel {
@@ -1077,7 +1160,7 @@ select {
 .eventPanelToggle {
   position: absolute;
   top: 12px;
-  right: -14px;
+  right: 8px;
   z-index: 2;
   width: 28px;
   height: 44px;
@@ -1088,6 +1171,24 @@ select {
   cursor: pointer;
   font-size: 16px;
   font-weight: 700;
+}
+
+.panelToggleLabel {
+  display: none;
+}
+
+.eventFilter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: #b5c5be;
+  font-size: 12px;
+}
+
+.eventFilter select {
+  min-width: 0;
+  max-width: 65%;
 }
 
 .eventPanelToggle:hover {
@@ -1290,7 +1391,6 @@ select {
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: #132028;
 }
 
 .worldMap canvas {
@@ -1298,6 +1398,71 @@ select {
   width: 100%;
   height: 100%;
   cursor: grab;
+  touch-action: none;
+}
+
+.mapNavigation {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 1;
+}
+
+.mapNavigation button {
+  min-width: 34px;
+  border-color: #8a6749;
+  color: #f4ead6;
+  background: #34241b;
+  box-shadow: 0 2px 5px rgb(25 12 5 / 32%);
+}
+
+.mapNavigation button:hover:not(:disabled) {
+  background: #493123;
+}
+
+.mapFitIcon {
+  display: none;
+}
+
+.mapFailure,
+.mapLoading {
+  position: absolute;
+  inset: 50% 10% auto;
+  color: #f0cf8d;
+  text-align: center;
+}
+
+.tributePayment {
+  padding: 10px 0;
+  border-top: 1px solid #3c4948;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.tributePayment p,
+.menuSaveStatus {
+  color: #f0cf8d;
+}
+
+.mainMenuActions .continueGameButton {
+  color: #eef3ec;
+  border-color: #8aba9f;
+  background: #2f5548;
+}
+
+.continueGameText {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  text-align: start;
+}
+
+.continueGameText small {
+  overflow: hidden;
+  color: #d1e2d9;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .worldMap canvas:active {
@@ -1310,12 +1475,16 @@ select {
   bottom: 16px;
   z-index: 1;
   padding: 7px 10px;
-  border: 1px solid rgb(255 255 255 / 14%);
+  border: 1px solid rgb(210 169 126 / 42%);
   border-radius: 6px;
-  color: rgb(240 246 237 / 78%);
-  background: rgb(15 24 30 / 78%);
+  color: #f4ead6;
+  background: rgb(39 25 18 / 88%);
   font-size: 13px;
   pointer-events: none;
+}
+
+.mapHintInstructions::after {
+  content: " · ";
 }
 
 .resourceTooltip {
@@ -1474,35 +1643,6 @@ h2 {
   white-space: nowrap;
 }
 
-.timePanel {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 10px;
-  align-items: stretch;
-}
-
-.timeReadout {
-  min-width: 0;
-  padding: 12px;
-  border: 1px solid rgb(255 255 255 / 11%);
-  border-radius: 8px;
-  background: #202b30;
-}
-
-.timeReadout span {
-  display: block;
-  margin-bottom: 7px;
-  color: #9fb7b1;
-  font-size: 12px;
-}
-
-.timeReadout strong {
-  display: block;
-  color: #eef3ec;
-  font-size: 18px;
-  line-height: 1.15;
-}
-
 .primaryControl {
   min-width: 72px;
   min-height: 58px;
@@ -1534,30 +1674,6 @@ h2 {
   opacity: 0.55;
 }
 
-.turnProgress {
-  grid-column: 1 / -1;
-  padding: 9px 11px;
-  border-left: 3px solid #70b9a0;
-  border-radius: 6px;
-  background: rgb(112 185 160 / 9%);
-}
-
-.turnProgress span,
-.turnProgress strong {
-  display: block;
-}
-
-.turnProgress span {
-  color: #9fb7b1;
-  font-size: 11px;
-}
-
-.turnProgress strong {
-  margin-top: 3px;
-  font-size: 12px;
-  line-height: 1.35;
-}
-
 .languageControl {
   display: flex;
   gap: 8px;
@@ -1577,12 +1693,7 @@ h2 {
   background: #202b30;
 }
 
-.speedControl {
-  grid-column: 1 / -1;
-}
-
 .legend,
-.mapModePanel,
 .nationList {
   padding-top: 4px;
 }
@@ -1817,6 +1928,126 @@ h2 {
 
 .resourceSummary {
   min-width: 0;
+}
+
+.decisionBriefing {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid rgb(159 183 177 / 24%);
+  border-radius: 8px;
+  background: #19252a;
+}
+
+.decisionBriefingHeader,
+.decisionOutcomeHeading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.decisionBriefingHeader h2 {
+  margin: 0;
+}
+
+.decisionLogLink,
+.decisionNationLinks button {
+  border: 1px solid rgb(159 183 177 / 24%);
+  border-radius: 5px;
+  color: #cfe6d8;
+  background: #233039;
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.decisionLogLink {
+  flex-shrink: 0;
+  min-height: 28px;
+  padding: 4px 7px;
+}
+
+.decisionOutcomeList {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  margin: 10px 0 0;
+  list-style: none;
+}
+
+.decisionOutcome {
+  --outcome-color: #92c1d9;
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 7px 8px;
+  border-inline-start: 2px solid var(--outcome-color);
+  border-radius: 4px;
+  background: #202e33;
+}
+
+.decisionOutcome[data-track="war"] { --outcome-color: #f3a69b; }
+.decisionOutcome[data-track="peace"] { --outcome-color: #a5d8bc; }
+.decisionOutcome[data-track="construction"] { --outcome-color: #e4c784; }
+
+.decisionOutcomeHeading h3 {
+  margin: 0;
+  color: var(--outcome-color);
+  font-size: 12px;
+}
+
+.decisionOutcomeHeading span,
+.decisionOutcome p {
+  color: #d0dfd7;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.decisionOutcomeHeading span {
+  flex-shrink: 0;
+  color: #aabfb6;
+  font-variant-numeric: tabular-nums;
+}
+
+.decisionOutcome .decisionOutcomeEmpty {
+  color: #aabfb6;
+}
+
+.decisionNationLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.decisionNationLinks:empty {
+  display: none;
+}
+
+.decisionNationLinks button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 27px;
+  max-width: 100%;
+  padding: 3px 6px;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.decisionNationLinks button span {
+  flex: 0 0 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.decisionLogLink:hover,
+.decisionNationLinks button:hover {
+  border-color: #9fb7b1;
+  background: #304148;
+}
+
+.decisionBriefing button:focus-visible {
+  outline: 2px solid #f0cf8d;
+  outline-offset: 2px;
 }
 
 .diplomacyStatusPanel,
@@ -2110,25 +2341,28 @@ h2 {
   font-weight: 700;
 }
 
-.buildingSlotGrid {
+.cityDevelopment {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
+  padding: 12px;
+  border: 1px solid rgb(159 183 177 / 24%);
+  border-radius: 8px;
+  background: #19252a;
 }
 
-.buildingSlot {
-  display: grid;
-  min-width: 0;
-  min-height: 46px;
-  place-items: center;
-  border: 1px dashed rgb(255 255 255 / 18%);
-  border-radius: 7px;
-  color: #7f9299;
-  background:
-    linear-gradient(135deg, rgb(255 255 255 / 3%), transparent 54%),
-    #202b30;
-  font-size: 11px;
-  font-weight: 700;
+.cityDevelopment .sectionTitleRow {
+  margin-bottom: 0;
+}
+
+.cityDevelopment meter {
+  width: 100%;
+  height: 12px;
+}
+
+.cityDevelopment p {
+  color: #aabfb6;
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 .provinceDetails {
@@ -2214,33 +2448,110 @@ h2 {
 
 @media (max-width: 760px) {
   .appShell {
-    grid-template-columns: 1fr;
-    grid-template-rows: minmax(0, 1fr) auto;
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
   }
 
-  .appShell.panelCollapsed {
-    grid-template-columns: 1fr;
-    grid-template-rows: minmax(0, 1fr) 48px;
+  .observerToolbar {
+    flex: none;
+    gap: 6px 9px;
+    padding: 8px;
   }
 
+  .observerSession {
+    margin-inline-start: 0;
+  }
+
+  .observerToolbar button,
+  .observerToolbar select {
+    min-height: 32px;
+    padding-inline: 7px;
+    font-size: 12px;
+  }
+
+  .mapArea {
+    order: 1;
+    flex: 1 0 clamp(220px, 68vw, 280px);
+  }
+
+  .mapNavigation {
+    top: 8px;
+    right: 8px;
+    flex-direction: column;
+  }
+
+  .mapNavigation button {
+    padding-inline: 4px;
+  }
+
+  .mapFitLabel,
+  .mapHintInstructions {
+    display: none;
+  }
+
+  .mapFitIcon {
+    display: inline;
+  }
+
+  .mapHint {
+    bottom: 8px;
+    left: 8px;
+    padding: 4px 7px;
+  }
+
+  .eventPanel,
   .sidePanel {
-    max-height: 42vh;
-    overflow: hidden;
-    border-top: 1px solid rgb(255 255 255 / 12%);
-    border-left: 0;
+    flex: 0 0 auto;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 32dvh;
+    padding: 6px 10px 9px;
+    border: 0;
+    border-top: 1px solid #3c4948;
   }
 
-  .panelCollapsed .sidePanel {
-    max-height: none;
-    align-items: flex-end;
+  .eventPanel { order: 2; }
+  .sidePanel { order: 3; }
+
+  .panelCollapsed .sidePanel,
+  .eventPanelCollapsed .eventPanel {
+    align-items: stretch;
+    padding: 5px 10px;
   }
 
-  .panelToggle {
-    top: -14px;
-    right: 12px;
-    left: auto;
-    width: 44px;
-    height: 28px;
+  .appShell .sidePanel .panelToggle,
+  .appShell .eventPanel .eventPanelToggle {
+    position: static;
+    flex-shrink: 0;
+    width: 100%;
+    height: 32px;
+    font-size: 12px;
+  }
+
+  .panelToggleArrow {
+    display: none;
+  }
+
+  .panelToggleLabel {
+    display: inline;
+  }
+
+  .eventPanelContent {
+    display: block;
+    overflow-y: auto;
+  }
+
+  .eventPanelContent > * + * {
+    margin-top: 8px;
+  }
+
+  .eventPanelContent > header {
+    display: none;
+  }
+
+  .eventRows {
+    overflow: visible;
   }
 }
 

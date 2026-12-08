@@ -8,9 +8,7 @@ import type { World } from "./types";
  * @returns 没有任何归属城市且总人口为零时返回 true
  */
 export function isNationDefeated(world: World, nationId: string) {
-  const cities = world.cities.filter((city) => city.nationId === nationId);
-  const population = cities.reduce((sum, city) => sum + city.population, 0);
-  return cities.length === 0 && population <= 0;
+  return !world.cities.some((city) => city.nationId === nationId);
 }
 
 /** 判断国家是否仍可参与经济、政策、外交、间谍和军事行动。 */

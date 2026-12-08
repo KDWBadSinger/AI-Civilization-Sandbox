@@ -4,6 +4,8 @@ import { isNationActive } from "./nationStatus";
 import type { NationPolicies } from "./policyAI";
 import { getNationRelation, relationKey, type NationRelations } from "./relationships";
 import type { Resource, World } from "./types";
+import { calculateMilitaryPower, type MilitaryState } from "./war";
+import { getWorldGeography } from "./worldGeography";
 
 export type WarState = {
   id: string;
@@ -46,6 +48,9 @@ export type TruceAgreement = {
 export type ProposalType = "alliance" | "peace" | "vassalage_offer" | "vassalage_demand";
 
 export type PeaceTerms = "status_quo" | "reparations" | "cede_province";
+export type PeaceMotivation = "exhaustion" | "stalemate" | "consolidation";
+
+export const allianceAcceptanceAttitude = 45;
 
 export type DiplomaticProposal = {
   id: string;
@@ -108,6 +113,10 @@ export function executeDiplomacyPoliciesWithEvents(
 ): DiplomacyUpdate {
   let changed = false;
   const events: GameEvent[] = [];
+  const expiredProposals = diplomacy.proposals.filter((proposal) => proposal.expiresAtMonth <= currentMonth);
+  for (const proposal of expiredProposals) {
+    events.push(buildProposalEvent(proposal, world, currentMonth, "proposal_expired"));
+  }
   const next: DiplomacyState = {
     alliances: [...diplomacy.alliances],
     proposals: diplomacy.proposals.filter((proposal) => proposal.expiresAtMonth > currentMonth),
@@ -164,7 +173,7 @@ export function executeDiplomacyPoliciesWithEvents(
         }
         break;
       case "seek_peace":
-        if (areNationsAtWar(next, nationId, targetNationId) && !hasProposal(next, "peace", nationId, targetNationId)) {
+        if (canProposePeace(next, nationId, targetNationId)) {
           const proposal = {
             ...buildProposal("peace", nationId, targetNationId, currentMonth),
             peaceTerms: "status_quo",
@@ -207,8 +216,9 @@ export function evaluateDiplomaticProposals(
   world: World,
   relations: NationRelations,
   currentMonth: number,
+  military?: MilitaryState,
 ): DiplomacyState {
-  return evaluateDiplomaticProposalsWithEvents(diplomacy, world, relations, currentMonth).diplomacy;
+  return evaluateDiplomaticProposalsWithEvents(diplomacy, world, relations, currentMonth, military).diplomacy;
 }
 
 export function evaluateDiplomaticProposalsWithEvents(
@@ -216,6 +226,7 @@ export function evaluateDiplomaticProposalsWithEvents(
   world: World,
   relations: NationRelations,
   currentMonth: number,
+  military?: MilitaryState,
 ): DiplomacyUpdate {
   let changed = false;
   const events: GameEvent[] = [];
@@ -232,7 +243,8 @@ export function evaluateDiplomaticProposalsWithEvents(
   }
 
   const treatyMaintenanceEvents = maintainLongTermTreaties(next, world, relations, currentMonth);
-  if (treatyMaintenanceEvents.length > 0) {
+  if (treatyMaintenanceEvents.length > 0 || next.alliances.length !== diplomacy.alliances.length ||
+      next.vassalContracts.length !== diplomacy.vassalContracts.length) {
     events.push(...treatyMaintenanceEvents);
     changed = true;
   }
@@ -254,7 +266,7 @@ export function evaluateDiplomaticProposalsWithEvents(
       continue;
     }
 
-    if (shouldAcceptProposal(proposal, next, world, relations, currentMonth)) {
+    if (shouldAcceptProposal(proposal, next, world, relations, currentMonth, military)) {
       const acceptedEvents = applyAcceptedProposal(proposal, next, world, currentMonth);
       events.push(buildProposalEvent(proposal, world, currentMonth, "proposal_accepted"), ...acceptedEvents);
       changed = true;
@@ -346,22 +358,42 @@ export function formatProposalType(type: ProposalType) {
   }
 }
 
+/** 根据战事进展、士气和军力评估一方是否愿意结束战争。 */
+export function getPeaceMotivation(war: WarState, military: MilitaryState, nationId: string, currentMonth: number): PeaceMotivation | undefined {
+  const age = currentMonth - war.startedAtMonth;
+  if (age < 6) return undefined;
+
+  const isAttacker = nationId === war.attackerNationId;
+  const battles = war.battleCount ?? 0;
+  const scoreDifference = (war.attackerScore ?? 0) - (war.defenderScore ?? 0);
+  const lead = isAttacker ? scoreDifference : -scoreDifference;
+  if (age >= 18 && (currentMonth - (war.lastBattleMonth ?? war.startedAtMonth) >= 12 ||
+      (battles >= 2 && Math.abs(lead) <= 1.5))) return "stalemate";
+
+  const opponentId = isAttacker ? war.defenderNationId : war.attackerNationId;
+  const power = calculateMilitaryPower(military, nationId);
+  const opponentPower = calculateMilitaryPower(military, opponentId);
+  if (battles >= 2 && ((military[nationId]?.morale ?? 0) <= 0.56 || power < opponentPower * 0.65)) {
+    return "exhaustion";
+  }
+  if (battles >= 3 && lead >= 3) return "consolidation";
+}
+
 function shouldAcceptProposal(
   proposal: DiplomaticProposal,
   diplomacy: DiplomacyState,
   world: World,
   relations: NationRelations,
   currentMonth: number,
+  military?: MilitaryState,
 ) {
   const relation = getNationRelation(relations, proposal.fromNationId, proposal.toNationId);
   const attitude = relation?.attitude ?? 0;
-  const proposerPower = calculateNationPower(world, proposal.fromNationId);
-  const receiverPower = calculateNationPower(world, proposal.toNationId);
 
   switch (proposal.type) {
     case "alliance":
       return (
-        attitude >= 45 &&
+        attitude >= allianceAcceptanceAttitude &&
         !areNationsAtWar(diplomacy, proposal.fromNationId, proposal.toNationId) &&
         !areNationsAllied(diplomacy, proposal.fromNationId, proposal.toNationId) &&
         !hasVassalTie(diplomacy, proposal.fromNationId, proposal.toNationId)
@@ -371,22 +403,17 @@ function shouldAcceptProposal(
         relationKey(existingWar.attackerNationId, existingWar.defenderNationId) ===
         relationKey(proposal.fromNationId, proposal.toNationId),
       );
-      const warAge = war ? currentMonth - war.startedAtMonth : 0;
-      const receiverIsWeaker = receiverPower < proposerPower * 0.86;
-
-      return Boolean(war) && (attitude >= -35 || warAge >= 6 || receiverIsWeaker);
+      if (!war) return false;
+      if (military) return Boolean(getPeaceMotivation(war, military, proposal.toNationId, currentMonth));
+      return attitude >= -35 || currentMonth - war.startedAtMonth >= 6 ||
+        calculateNationPower(world, proposal.toNationId) < calculateNationPower(world, proposal.fromNationId) * 0.86;
     }
     case "vassalage_offer":
-      return (
-        attitude >= -10 &&
-        proposerPower < receiverPower * 0.9 &&
-        !hasVassalTie(diplomacy, proposal.fromNationId, proposal.toNationId)
-      );
+      return canFormVassalage(diplomacy, proposal.fromNationId, proposal.toNationId) &&
+        wouldAcceptVassalage(world, proposal.fromNationId, proposal.toNationId, attitude, "offer");
     case "vassalage_demand":
-      return (
-        receiverPower < proposerPower * 0.62 ||
-        (attitude >= 35 && receiverPower < proposerPower * 0.82)
-      ) && !hasVassalTie(diplomacy, proposal.fromNationId, proposal.toNationId);
+      return canFormVassalage(diplomacy, proposal.toNationId, proposal.fromNationId) &&
+        wouldAcceptVassalage(world, proposal.toNationId, proposal.fromNationId, attitude, "demand");
   }
 }
 
@@ -540,7 +567,10 @@ function maintainLongTermTreaties(
       title: "Vassalage Broken",
     }));
 
-    if (!areNationsAtWar(diplomacy, contract.overlordNationId, contract.vassalNationId)) {
+    if (!areNationsAtWar(diplomacy, contract.overlordNationId, contract.vassalNationId) &&
+        !areNationsAllied(diplomacy, contract.overlordNationId, contract.vassalNationId) &&
+        !hasActiveTruce(diplomacy, contract.overlordNationId, contract.vassalNationId, currentMonth) &&
+        getAdjacentNationIds(world, contract.vassalNationId).has(contract.overlordNationId)) {
       diplomacy.wars.push({
         attackerNationId: contract.vassalNationId,
         defenderNationId: contract.overlordNationId,
@@ -552,7 +582,7 @@ function maintainLongTermTreaties(
         description: `${nationName(world, contract.vassalNationId)} rebelled against ${nationName(world, contract.overlordNationId)}.`,
         id: `event-vassal-rebellion-${contract.id}-${currentMonth}`,
         kind: "war_declared",
-        nationIds: [contract.overlordNationId, contract.vassalNationId],
+        nationIds: [contract.vassalNationId, contract.overlordNationId],
         title: "Vassal Rebellion",
       }));
     }
@@ -591,7 +621,7 @@ function buildProposal(
   };
 }
 
-function canDeclareWar(
+export function canDeclareWar(
   diplomacy: DiplomacyState,
   nationAId: string,
   nationBId: string,
@@ -603,37 +633,25 @@ function canDeclareWar(
     !areNationsAllied(diplomacy, nationAId, nationBId) &&
     !hasVassalTie(diplomacy, nationAId, nationBId) &&
     !hasActiveTruce(diplomacy, nationAId, nationBId, currentMonth) &&
-    (!world || areAdjacentNations(world, nationAId, nationBId))
+    (!world || getAdjacentNationIds(world, nationAId).has(nationBId))
   );
 }
 
-function areAdjacentNations(world: World, nationAId: string, nationBId: string) {
-  const tileByCoord = new Map(world.tiles.map((tile) => [`${tile.x},${tile.y}`, tile]));
-
-  for (const tile of world.tiles) {
-    const province = tile.provinceId ? world.provinceById.get(tile.provinceId) : undefined;
-    if (province?.nationId !== nationAId) {
-      continue;
-    }
-
-    const neighbors = [
-      tileByCoord.get(`${tile.x + 1},${tile.y}`),
-      tileByCoord.get(`${tile.x - 1},${tile.y}`),
-      tileByCoord.get(`${tile.x},${tile.y + 1}`),
-      tileByCoord.get(`${tile.x},${tile.y - 1}`),
-    ];
-    if (neighbors.some((neighbor) => {
-      const neighborProvince = neighbor?.provinceId ? world.provinceById.get(neighbor.provinceId) : undefined;
-      return neighborProvince?.nationId === nationBId;
-    })) {
-      return true;
+/** 按当前的省份归属查找接壤国家。省份地理相邻关系可由地图索引复用。 */
+export function getAdjacentNationIds(world: World, nationId: string) {
+  const neighboringNations = new Set<string>();
+  const { provinceAdjacency } = getWorldGeography(world);
+  for (const province of world.provinces) {
+    if (province.nationId !== nationId) continue;
+    for (const neighborId of provinceAdjacency.get(province.id) ?? []) {
+      const owner = world.provinceById.get(neighborId)?.nationId;
+      if (owner && owner !== nationId) neighboringNations.add(owner);
     }
   }
-
-  return false;
+  return neighboringNations;
 }
 
-function canProposeAlliance(
+export function canProposeAlliance(
   diplomacy: DiplomacyState,
   nationAId: string,
   nationBId: string,
@@ -646,18 +664,46 @@ function canProposeAlliance(
   );
 }
 
-function canProposeVassalage(
+export function canProposePeace(diplomacy: DiplomacyState, nationAId: string, nationBId: string) {
+  return areNationsAtWar(diplomacy, nationAId, nationBId) && !hasProposal(diplomacy, "peace", nationAId, nationBId);
+}
+
+export function canProposeVassalage(
   diplomacy: DiplomacyState,
   vassalNationId: string,
   overlordNationId: string,
 ) {
   return (
-    !areNationsAtWar(diplomacy, vassalNationId, overlordNationId) &&
-    !areNationsAllied(diplomacy, vassalNationId, overlordNationId) &&
-    !hasVassalTie(diplomacy, vassalNationId, overlordNationId) &&
+    canFormVassalage(diplomacy, vassalNationId, overlordNationId) &&
     !hasProposal(diplomacy, "vassalage_offer", vassalNationId, overlordNationId) &&
     !hasProposal(diplomacy, "vassalage_demand", overlordNationId, vassalNationId)
   );
+}
+
+function canFormVassalage(diplomacy: DiplomacyState, vassalNationId: string, overlordNationId: string) {
+  if (areNationsAtWar(diplomacy, vassalNationId, overlordNationId) ||
+      areNationsAllied(diplomacy, vassalNationId, overlordNationId) ||
+      diplomacy.vassalContracts.some((contract) => contract.vassalNationId === vassalNationId)) return false;
+
+  const visited = new Set<string>();
+  const chain = [overlordNationId];
+  for (const memberId of chain) {
+    if (memberId === vassalNationId) return false;
+    if (visited.has(memberId)) continue;
+    visited.add(memberId);
+    for (const contract of diplomacy.vassalContracts) {
+      if (contract.vassalNationId === memberId) chain.push(contract.overlordNationId);
+    }
+  }
+  return true;
+}
+
+/** 在提案和复核时应用一致的附庸条件。 */
+export function wouldAcceptVassalage(world: World, vassalNationId: string, overlordNationId: string, attitude: number, initiative: "offer" | "demand") {
+  const vassalPower = calculateNationPower(world, vassalNationId);
+  const overlordPower = calculateNationPower(world, overlordNationId);
+  if (initiative === "offer") return attitude >= -10 && vassalPower < overlordPower * 0.9;
+  return vassalPower < overlordPower * (attitude >= 35 ? 0.82 : 0.62);
 }
 
 function hasVassalTie(

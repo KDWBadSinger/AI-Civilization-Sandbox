@@ -29,10 +29,14 @@ A turn-based civilization simulation sandbox where AI-controlled nations make th
 ### 核心玩法
 
 - 观察六个 AI 国家在同一世界中的发展与竞争。
-- 手动推进单个回合，或用 1x、2x、5x 速度自动运行。
-- 在政治、地形和资源地图之间切换，查看省界、国界、城市、首都与资源点。
+- 在顶部工具栏手动推进回合，或用 1x、2x、5x 速度自动运行。查看城市或国家详情时仍可操作。
+- 在政治、地形和资源地图之间切换。地图会保留当前视角，也可以用“显示全图”重新居中。
 - 查看国家的经济、资源库存、军事力量、政策方向、外交关系与间谍网络。
-- 通过世界事件日志追踪战争、占领、外交提案、城市发展、征兵及秘密行动。
+- 按国家或事件类型筛选日志，追踪战争、外交、经济和情报活动。
+- 在世界和国家观察界面查看近期的开战、停战、外交和建设结果，并从简报跳转到相关国家。
+- 内置规则 AI 会结合战场进展和军队状态提出或接受停战，并为城市升级积攒材料。外部模型页面用于保存配置和测试连接。
+- 使用“保存游戏”保留一个本地存档。刷新后，可从主菜单继续已保存的回合。
+- 生效中的附庸条约按月划转金币与资源。国家详情显示最近一回合支付或收到的贡赋。
 - 见证国家宣战、组建军团、占领省份，直至吞并对手或结束战争。
 - 亡国后会清除其军队、库存、外交与间谍残留，并保留亡国时间和灭国者记录。
 
@@ -59,10 +63,14 @@ During a round, all surviving nations act in sequence. The world advances only a
 ### Core gameplay
 
 - Observe six AI nations developing and competing in a shared world.
-- Advance one turn manually or run automatically at 1x, 2x, or 5x speed.
-- Switch between political, terrain, and resource maps to inspect borders, cities, capitals, and resource sites.
+- Advance a turn or run at 1x, 2x, or 5x from the toolbar while viewing city or nation details.
+- Switch between political, terrain, and resource maps without losing your camera position. Choose Fit Map to recenter.
 - Inspect national economies, stockpiles, armed forces, AI policies, diplomacy, relationships, and spy networks.
-- Follow wars, occupations, diplomatic proposals, city development, recruitment, and covert operations in the event log.
+- Filter the event log by nation or by military, diplomacy, economy, and intelligence events.
+- Review recent war, peace, diplomatic, and construction outcomes in the world and nation briefings, with links to the nations involved.
+- The built-in AI uses battlefield and army conditions to negotiate truces and saves materials for city upgrades. The external-model page saves settings and tests connections.
+- Save one game in the current browser and resume the saved turn from the main menu after reloading.
+- Active vassal treaties transfer gold and resources monthly. Nation details show the latest tribute paid or received.
 - Watch nations declare war, organize army groups, capture provinces, annex rivals, or negotiate an end to conflict.
 - When a nation is defeated, its remaining military, stockpiles, diplomacy, and spy activity are removed while its defeat date and conqueror remain available as history.
 
@@ -94,6 +102,12 @@ Build and simulation checks / 构建与模拟检查：
 ```bash
 pnpm build
 pnpm smoke:simulation
+```
+
+Run the 600-turn simulation checks across several seeds / 用多个种子各运行 600 回合模拟检查
+
+```bash
+pnpm smoke:simulation --seeds observer-world-001,archipelago,highlands,observer-world-002,trade-winds
 ```
 
 ## Technology / 技术栈

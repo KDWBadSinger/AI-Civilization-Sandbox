@@ -1,4 +1,4 @@
-import { calculateNationCityEconomy } from "./cityEconomy";
+import { calculateNationCityEconomy, maximumCityLevel } from "./cityEconomy";
 import type { DiplomacyState, WarState } from "./diplomacy";
 import type { GameEvent } from "./events";
 import { isNationActive, isNationDefeated } from "./nationStatus";
@@ -10,8 +10,9 @@ import {
   type NationRelations,
 } from "./relationships";
 import type { NationStockpiles } from "./settlement";
-import type { Province, Resource, Terrain, Tile, World } from "./types";
+import type { Province, Resource, Tile, World } from "./types";
 import type { SpyNetwork } from "./spies";
+import { getWorldGeography } from "./worldGeography";
 
 export type UnitType = "militia" | "infantry" | "lightCavalry" | "heavyCavalry";
 
@@ -266,18 +267,18 @@ export function advanceMilitaryEconomy(
       }
     }
 
-    army = disbandExcessMilitary(world, diplomacy, army, stockpile, policies[nation.id], currentMonth, events);
-    const recruited = queueRecruitmentForPolicy(world, army, stockpile, policies[nation.id], nation.id, currentMonth);
-    const development = investSurplusInCities(
-      world,
-      recruited.stockpile,
-      policies[nation.id],
-      nation.id,
-      currentMonth,
-      events,
-    );
+    const policy = policies[nation.id];
+    army = disbandExcessMilitary(world, diplomacy, army, stockpile, policy, currentMonth, events);
+    const constructionFirst = policy?.economy.policy === "construction" && !isNationAtWar(diplomacy, nation.id);
+    if (constructionFirst) {
+      investSurplusInCities(world, stockpile, policy, nation.id, currentMonth, events);
+    }
+    const recruited = queueRecruitmentForPolicy(world, army, stockpile, policy, nation.id, currentMonth);
+    if (!constructionFirst) {
+      investSurplusInCities(world, recruited.stockpile, policy, nation.id, currentMonth, events);
+    }
     nextMilitary[nation.id] = recruited.army;
-    nextStockpiles[nation.id] = development.stockpile;
+    nextStockpiles[nation.id] = recruited.stockpile;
   }
 
   return {
@@ -311,6 +312,10 @@ export function advanceArmyGroups(
       recruitmentQueue: [],
       units: emptyUnits(),
     };
+
+    const withdrawal = clearInaccessibleArmyOrders(world, diplomacy, army, currentMonth);
+    events.push(...withdrawal.events);
+    mapChanged ||= withdrawal.mapChanged;
 
     if (
       army.lastArmyCommandMonth === undefined ||
@@ -923,6 +928,7 @@ function payMilitarySupplies(
   return { paid: false };
 }
 
+/** 城市先积攒升级所需材料，全部升至最高等级后才将富余粮食用于人口增长。 */
 function investSurplusInCities(
   world: World,
   stockpile: NationStockpiles[string],
@@ -934,9 +940,8 @@ function investSurplusInCities(
   const cities = world.cities
     .filter((city) => city.nationId === nationId)
     .sort((a, b) => a.level - b.level || a.population - b.population);
-  if (cities.length === 0) {
-    return { stockpile };
-  }
+  const city = cities[0];
+  if (!city) return;
 
   const income = calculateNationCityEconomy(nationId, world);
   const shouldDevelop =
@@ -944,51 +949,39 @@ function investSurplusInCities(
     stockpile.gold > income.monthlyGold * 10 ||
     Object.values(stockpile.resources).some((amount) => amount > 5000);
 
-  if (!shouldDevelop) {
-    return { stockpile };
-  }
+  if (!shouldDevelop) return;
 
-  const city = cities[0];
-  const levelCostGold = 650 + city.level * 420;
-  const levelCost = {
-    coal: 20 + city.level * 18,
-    grain: 120 + city.level * 55,
-    iron: 50 + city.level * 34,
-    timber: 90 + city.level * 46,
-  } satisfies Partial<Record<Resource, number>>;
+  if (city.level < maximumCityLevel) {
+    const levelCostGold = 650 + city.level * 420;
+    const levelCost = {
+      coal: 20 + city.level * 18,
+      grain: 120 + city.level * 55,
+      iron: 50 + city.level * 34,
+      timber: 90 + city.level * 46,
+    } satisfies Partial<Record<Resource, number>>;
 
-  if (city.level < 5 && stockpile.gold >= levelCostGold && hasResources(stockpile.resources, levelCost)) {
-    stockpile.gold -= levelCostGold;
-    spendResources(stockpile.resources, levelCost);
-    city.level += 1;
-    city.population = Math.round(city.population * 1.08);
-    events.push(buildWarEvent({
-      currentMonth,
-      description: `${nationName(world, nationId)} invested surplus resources to develop ${city.name} to level ${city.level}.`,
-      id: `event-city-developed-${city.id}-${currentMonth}`,
-      kind: "city_developed",
-      nationIds: [nationId],
-      title: "City Developed",
-    }));
-    return { stockpile };
-  }
-
-  const growthGold = Math.min(
-    stockpile.gold * 0.16,
-    Math.max(income.monthlyGold * 8, 1500),
-  );
-  const growthCost = {
-    coal: Math.min(stockpile.resources.coal ?? 0, 90),
-    grain: Math.min(stockpile.resources.grain ?? 0, 420),
-    iron: Math.min(stockpile.resources.iron ?? 0, 140),
-    timber: Math.min(stockpile.resources.timber ?? 0, 150),
-  } satisfies Partial<Record<Resource, number>>;
-
-  if (growthGold >= 100 && hasResources(stockpile.resources, growthCost)) {
-    stockpile.gold -= growthGold;
-    spendResources(stockpile.resources, growthCost);
-    city.population += Math.round(Math.min(9000, Math.sqrt(growthGold) * 70 + (growthCost.grain ?? 0) * 3));
-    return { stockpile };
+    if (stockpile.gold >= levelCostGold && hasResources(stockpile.resources, levelCost)) {
+      stockpile.gold -= levelCostGold;
+      spendResources(stockpile.resources, levelCost);
+      city.level += 1;
+      city.population = Math.round(city.population * 1.08);
+      events.push(buildWarEvent({
+        currentMonth,
+        description: `${nationName(world, nationId)} invested surplus resources to develop ${city.name} to level ${city.level}.`,
+        id: `event-city-developed-${city.id}-${currentMonth}`,
+        kind: "city_developed",
+        nationIds: [nationId],
+        title: "City Developed",
+      }));
+    }
+  } else {
+    const growthGold = Math.min(stockpile.gold * 0.16, Math.max(income.monthlyGold * 8, 1500));
+    const grain = Math.min(stockpile.resources.grain ?? 0, 420);
+    if (growthGold >= 100 && grain >= 120) {
+      stockpile.gold -= growthGold;
+      spendResources(stockpile.resources, { grain });
+      city.population += Math.round(Math.min(9000, Math.sqrt(growthGold) * 70 + grain * 3));
+    }
   }
 
   if (stockpile.gold > income.monthlyGold * 18) {
@@ -999,8 +992,6 @@ function investSurplusInCities(
       stockpile.resources[resource] = Math.round((stockpile.resources[resource] ?? 0) * 0.92);
     }
   }
-
-  return { stockpile };
 }
 
 function multiplyResourceCosts(costs: Partial<Record<Resource, number>>, amount: number) {
@@ -1143,7 +1134,11 @@ function createArmyGroupFromBestCity(
       const scoreB = totalUnits(b.garrison) - b.distance * 18;
       return scoreB - scoreA;
     });
-  const selected = cityCandidates[0];
+  let path: string[] = [];
+  const selected = cityCandidates.find(({ city }) => {
+    path = findProvincePath(world, army.nationId, city.provinceId, destinationProvinceId);
+    return path.at(-1) === destinationProvinceId;
+  });
   if (!selected) {
     return { army };
   }
@@ -1160,7 +1155,6 @@ function createArmyGroupFromBestCity(
     nextArmy.cityGarrisons[selected.city.id] ?? emptyUnits(),
     unitsToMove,
   );
-  const path = findProvincePath(world, army.nationId, selected.city.provinceId, destinationProvinceId);
   const group: ArmyGroup = {
     createdAtMonth: currentMonth,
     destinationProvinceId,
@@ -1250,6 +1244,56 @@ function orderArmyGroupsTowardObjective(
     events,
     mapChanged,
   };
+}
+
+/** 撤空已失去通行权的省份，并取消会进入这些省份的旧命令。 */
+function clearInaccessibleArmyOrders(world: World, diplomacy: DiplomacyState, army: NationMilitary, currentMonth: number) {
+  const accessibleNations = new Set([army.nationId]);
+  for (const { attackerNationId, defenderNationId } of diplomacy.wars) {
+    if (attackerNationId === army.nationId) accessibleNations.add(defenderNationId);
+    if (defenderNationId === army.nationId) accessibleNations.add(attackerNationId);
+  }
+
+  const mayEnter = (provinceId: string) => {
+    const owner = world.provinceById.get(provinceId)?.nationId;
+    return owner !== undefined && accessibleNations.has(owner);
+  };
+  const events: GameEvent[] = [];
+  let mapChanged = false;
+  for (const group of army.armyGroups) {
+    const mustWithdraw = !mayEnter(group.locationProvinceId);
+    const lostObjective = group.objectiveProvinceId !== undefined && !mayEnter(group.objectiveProvinceId);
+    const obsoleteCombatOrder = accessibleNations.size === 1 &&
+      (group.stance === "attack" || group.stance === "raid" || group.stance === "rally" || group.stance === "defend");
+    if (!mustWithdraw && !lostObjective && !obsoleteCombatOrder && group.pathProvinceIds.every(mayEnter)) continue;
+
+    if (mustWithdraw) {
+      const origin = group.originCityId ? world.cityById.get(group.originCityId) : undefined;
+      const homeProvinceId = pickRetreatProvince(world, army.nationId, group.locationProvinceId) ??
+        (origin?.nationId === army.nationId ? origin.provinceId : undefined) ??
+        world.cities.find((city) => city.nationId === army.nationId)?.provinceId;
+      if (homeProvinceId !== undefined) {
+        group.locationProvinceId = homeProvinceId;
+        events.push(buildWarEvent({
+          currentMonth,
+          description: `${nationName(world, army.nationId)} withdrew an army group to ${world.provinceById.get(homeProvinceId)?.name ?? homeProvinceId}.`,
+          id: `event-army-group-withdrawn-${group.id}-${currentMonth}`,
+          kind: "army_group_moved",
+          nationIds: [army.nationId],
+          title: "Army Group Withdrawn",
+        }));
+      }
+    }
+
+    group.destinationProvinceId = undefined;
+    group.objectiveProvinceId = undefined;
+    group.pathProvinceIds = [];
+    group.movementProgress = 0;
+    group.stance = "garrison";
+    group.updatedAtMonth = currentMonth;
+    mapChanged = true;
+  }
+  return { events, mapChanged };
 }
 
 function moveArmyGroups(world: World, army: NationMilitary, currentMonth: number) {
@@ -1467,8 +1511,7 @@ function provinceDistance(world: World, startProvinceId: string, destinationProv
 }
 
 function provincePathCost(world: World, provinceId: string) {
-  const terrainCounts = countProvinceTerrain(world, provinceId);
-  const dominantTerrain = Object.entries(terrainCounts).sort(([, a], [, b]) => b - a)[0]?.[0] as Terrain | undefined;
+  const dominantTerrain = getWorldGeography(world).dominantTerrain.get(provinceId);
 
   switch (dominantTerrain) {
     case "mountain":
@@ -1850,7 +1893,7 @@ function pickTargetProvince(world: World, attackerNationId: string, defenderNati
 
 function scoreTargetProvince(world: World, province: Province) {
   const cities = world.cities.filter((city) => city.provinceId === province.id);
-  const resources = world.tiles.filter((tile) => tile.provinceId === province.id && tile.resource).length;
+  const resources = getWorldGeography(world).resourceSites.get(province.id) ?? 0;
   const capitalBonus = cities.some((city) => city.isCapital) ? 180 : 0;
   const cityScore = cities.reduce((sum, city) => sum + city.level * 35 + city.population / 1200, 0);
 
@@ -1858,8 +1901,7 @@ function scoreTargetProvince(world: World, province: Province) {
 }
 
 function provinceDefenseBonus(world: World, provinceId: string) {
-  const terrainCounts = countProvinceTerrain(world, provinceId);
-  const dominantTerrain = Object.entries(terrainCounts).sort(([, a], [, b]) => b - a)[0]?.[0] as Terrain | undefined;
+  const dominantTerrain = getWorldGeography(world).dominantTerrain.get(provinceId);
 
   switch (dominantTerrain) {
     case "mountain":
@@ -1879,44 +1921,12 @@ function provinceDefenseBonus(world: World, provinceId: string) {
   }
 }
 
-function countProvinceTerrain(world: World, provinceId: string) {
-  return world.tiles.reduce<Partial<Record<Terrain, number>>>((counts, tile) => {
-    if (tile.provinceId !== provinceId) {
-      return counts;
-    }
-
-    counts[tile.terrain] = (counts[tile.terrain] ?? 0) + 1;
-    return counts;
-  }, {});
-}
-
 function buildProvinceAdjacency(world: World) {
-  const tileByCoord = new Map(world.tiles.map((tile) => [`${tile.x},${tile.y}`, tile]));
-  const adjacency = new Map<string, Set<string>>();
-
-  for (const tile of world.tiles) {
-    for (const [dx, dy] of [[1, 0], [0, 1]]) {
-      const neighbor = tileByCoord.get(`${tile.x + dx},${tile.y + dy}`);
-      if (!tile.provinceId || !neighbor?.provinceId || tile.provinceId === neighbor.provinceId) {
-        continue;
-      }
-
-      addAdjacency(adjacency, tile.provinceId, neighbor.provinceId);
-      addAdjacency(adjacency, neighbor.provinceId, tile.provinceId);
-    }
-  }
-
-  return adjacency;
-}
-
-function addAdjacency(adjacency: Map<string, Set<string>>, provinceId: string, neighborId: string) {
-  const neighbors = adjacency.get(provinceId) ?? new Set<string>();
-  neighbors.add(neighborId);
-  adjacency.set(provinceId, neighbors);
+  return getWorldGeography(world).provinceAdjacency;
 }
 
 function rebuildNationEdges(world: World) {
-  const tileByCoord = new Map(world.tiles.map((tile) => [`${tile.x},${tile.y}`, tile]));
+  const { tileByCoord } = getWorldGeography(world);
   const nationEdges = [];
 
   for (const tile of world.tiles) {

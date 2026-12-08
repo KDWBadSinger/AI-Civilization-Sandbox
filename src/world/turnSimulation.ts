@@ -3,8 +3,8 @@ import type { GameEvent } from "./events";
 import { isNationActive } from "./nationStatus";
 import { advanceNationPolicies, buildInitialNationPolicies, type NationPolicyState } from "./policyAI";
 import { buildInitialNationRelations, type NationRelations } from "./relationships";
-import { buildInitialNationStockpiles, settleNationStockpiles, type NationStockpile } from "./settlement";
-import { advanceSpyNetwork, buildInitialSpyNetworkWithEvents, type SpyNetwork } from "./spies";
+import { buildInitialNationStockpiles, settleNationEconomy, type NationStockpile, type TributePayment } from "./settlement";
+import { advanceSpyNetwork, buildInitialSpyNetworkWithEvents, pruneDefeatedSpyNetwork, type SpyNetwork } from "./spies";
 import type { World } from "./types";
 import { advanceArmyGroups, advanceMilitaryEconomy, advanceWarSystem, buildInitialMilitaryState, type MilitaryState } from "./war";
 
@@ -20,6 +20,7 @@ export type SimulationState = {
   nationRelations: NationRelations;
   nationStockpiles: Record<string, NationStockpile>;
   spies: SpyNetwork;
+  tributePayments: TributePayment[];
 };
 
 /** 已亡国家的结算记录，用于详情页展示亡国时间和胜利者。 */
@@ -55,12 +56,14 @@ export type NationTurnExecutor = (context: NationTurnContext) => Promise<void>;
 export function createInitialSimulationState(world: World): SimulationState {
   const nationRelations = buildInitialNationRelations(world);
   const nationStockpiles = buildInitialNationStockpiles(world);
-  const nationPolicies = buildInitialNationPolicies(world, nationRelations, nationStockpiles, 0);
+  const diplomacy = buildInitialDiplomacyState(world);
+  const military = buildInitialMilitaryState(world);
+  const nationPolicies = buildInitialNationPolicies(world, nationRelations, nationStockpiles, 0, { diplomacy, military });
   const initialSpies = buildInitialSpyNetworkWithEvents(world, nationPolicies);
   return {
-    defeatedNations: {}, diplomacy: buildInitialDiplomacyState(world), elapsedMonths: 0, events: initialSpies.events,
-    mapRevision: 0, military: buildInitialMilitaryState(world), nationPolicies, nationRelations,
-    nationStockpiles, spies: initialSpies.spyNetwork,
+    defeatedNations: {}, diplomacy, elapsedMonths: 0, events: initialSpies.events,
+    mapRevision: 0, military, nationPolicies, nationRelations,
+    nationStockpiles, spies: initialSpies.spyNetwork, tributePayments: [],
   };
 }
 
@@ -95,23 +98,50 @@ export async function advanceSimulationTurn(
 }
 
 function resolveTurn(world: World, current: SimulationState, nextMonth: number): SimulationState {
-  const currentMonth = current.elapsedMonths;
-  const nationStockpiles = settleNationStockpiles(world, current.nationStockpiles, 1);
-  const nationPolicies = advanceNationPolicies(world, current.nationRelations, nationStockpiles, current.nationPolicies, currentMonth, nextMonth);
+  const { stockpiles: nationStockpiles, tributePayments } = settleNationEconomy(world, current.nationStockpiles, 1, current.diplomacy);
+  const nationPolicies = advanceNationPolicies(world, current.nationRelations, nationStockpiles, current.nationPolicies, nextMonth, current);
   const militaryEconomy = advanceMilitaryEconomy(world, current.military, nationStockpiles, nationPolicies, current.diplomacy, nextMonth, 1);
   const spyUpdate = advanceSpyNetwork(current.spies, nationPolicies, current.nationRelations, world, nextMonth);
   const execution = executeDiplomacyPoliciesWithEvents(current.diplomacy, nationPolicies, world, nextMonth);
-  const evaluation = evaluateDiplomaticProposalsWithEvents(execution.diplomacy, world, spyUpdate.relations, nextMonth);
+  const evaluation = evaluateDiplomaticProposalsWithEvents(execution.diplomacy, world, spyUpdate.relations, nextMonth, militaryEconomy.military);
   const movementUpdate = advanceArmyGroups(world, evaluation.diplomacy, militaryEconomy.military, nextMonth);
   const warUpdate = advanceWarSystem(world, evaluation.diplomacy, movementUpdate.military, spyUpdate.relations, spyUpdate.spyNetwork, nextMonth);
   const newEvents = [...militaryEconomy.events, ...spyUpdate.events, ...execution.events, ...evaluation.events, ...movementUpdate.events, ...warUpdate.events];
   const defeatedNations = collectDefeatedNationRecords(current.defeatedNations, newEvents);
-  return {
+  const next: SimulationState = {
     defeatedNations, diplomacy: warUpdate.diplomacy, elapsedMonths: nextMonth,
     events: [...current.events, ...newEvents].slice(-240),
-    mapRevision: current.mapRevision + (warUpdate.mapChanged || movementUpdate.mapChanged ? 1 : 0),
+    mapRevision: current.mapRevision + (warUpdate.mapChanged ? 1 : 0),
     military: warUpdate.military, nationPolicies, nationRelations: warUpdate.relations,
-    nationStockpiles: militaryEconomy.stockpiles, spies: spyUpdate.spyNetwork,
+    nationStockpiles: militaryEconomy.stockpiles, spies: spyUpdate.spyNetwork, tributePayments,
+  };
+  return defeatedNations === current.defeatedNations ? next : settleDefeatedNations(world, next, newEvents);
+}
+
+/** 在领土易手的回合同时结清亡国库存、条约和情报，确保存档与界面读到同一状态。 */
+function settleDefeatedNations(world: World, state: SimulationState, events: GameEvent[]): SimulationState {
+  const defeated = new Set(events.filter((event) => event.kind === "nation_defeated").map((event) => event.nationIds[1]));
+  const isStillActive = (nationId: string) => !defeated.has(nationId);
+  const nationStockpiles = { ...state.nationStockpiles };
+  for (const nationId of defeated) {
+    const resources = nationStockpiles[nationId]?.resources ?? {};
+    nationStockpiles[nationId] = {
+      gold: 0,
+      resources: Object.fromEntries(Object.keys(resources).map((resource) => [resource, 0])),
+    };
+  }
+  const { diplomacy } = state;
+  return {
+    ...state,
+    diplomacy: {
+      ...diplomacy,
+      alliances: diplomacy.alliances.filter((treaty) => isStillActive(treaty.nationAId) && isStillActive(treaty.nationBId)),
+      truces: diplomacy.truces.filter((treaty) => isStillActive(treaty.nationAId) && isStillActive(treaty.nationBId)),
+      vassalContracts: diplomacy.vassalContracts.filter((treaty) => isStillActive(treaty.overlordNationId) && isStillActive(treaty.vassalNationId)),
+      proposals: diplomacy.proposals.filter((proposal) => isStillActive(proposal.fromNationId) && isStillActive(proposal.toNationId)),
+    },
+    nationStockpiles,
+    spies: pruneDefeatedSpyNetwork(state.spies, world, state.elapsedMonths),
   };
 }
 

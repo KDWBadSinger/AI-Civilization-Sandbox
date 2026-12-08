@@ -1,5 +1,6 @@
-import { calculateNationCityEconomy } from "./cityEconomy";
-import { addYield, getTileMonthlyYield, resourceTypes, type ResourceTotals } from "./economy";
+import { calculateNationCityEconomy, getProvinceResourceOutput } from "./cityEconomy";
+import { areNationsAtWar, type DiplomacyState } from "./diplomacy";
+import { resourceTypes, type ResourceTotals } from "./economy";
 import { isNationActive } from "./nationStatus";
 import type { Resource, World } from "./types";
 
@@ -15,6 +16,12 @@ export type NationMonthlyIncome = {
   resources: ResourceTotals;
 };
 
+export type TributePayment = NationMonthlyIncome & {
+  contractId: string;
+  vassalNationId: string;
+  overlordNationId: string;
+};
+
 export function buildInitialNationStockpiles(world: World): NationStockpiles {
   return Object.fromEntries(
     world.nations.map((nation) => [
@@ -28,21 +35,14 @@ export function buildInitialNationStockpiles(world: World): NationStockpiles {
 }
 
 export function calculateNationMonthlyIncome(world: World, nationId: string): NationMonthlyIncome {
-  const provinceIds = new Set(
-    world.provinces
-      .filter((province) => province.nationId === nationId)
-      .map((province) => province.id),
-  );
   const resources = emptyResources();
 
-  for (const tile of world.tiles) {
-    if (!tile.provinceId || !provinceIds.has(tile.provinceId)) {
-      continue;
-    }
-
-    const yieldValue = getTileMonthlyYield(tile);
-    if (yieldValue) {
-      addYield(resources, yieldValue);
+  for (const province of world.provinces) {
+    if (province.nationId !== nationId) continue;
+    const output = getProvinceResourceOutput(world, province.id)?.resources;
+    if (!output) continue;
+    for (const resource of resourceTypes) {
+      resources[resource] += output[resource] ?? 0;
     }
   }
 
@@ -57,7 +57,18 @@ export function settleNationStockpiles(
   currentStockpiles: NationStockpiles,
   months: number,
 ): NationStockpiles {
-  return Object.fromEntries(
+  return settleNationEconomy(world, currentStockpiles, months).stockpiles;
+}
+
+/** 按月度产出结算库存和朝贡。收到的贡赋不会计入下一笔贡赋的计费基数。 */
+export function settleNationEconomy(
+  world: World,
+  currentStockpiles: NationStockpiles,
+  months: number,
+  diplomacy?: DiplomacyState,
+): { stockpiles: NationStockpiles; tributePayments: TributePayment[] } {
+  const incomes = new Map<string, NationMonthlyIncome>();
+  const stockpiles: NationStockpiles = Object.fromEntries(
     world.nations.map((nation) => {
       const current = currentStockpiles[nation.id] ?? {
         gold: 0,
@@ -68,6 +79,7 @@ export function settleNationStockpiles(
       }
 
       const income = calculateNationMonthlyIncome(world, nation.id);
+      incomes.set(nation.id, income);
 
       return [
         nation.id,
@@ -78,6 +90,35 @@ export function settleNationStockpiles(
       ];
     }),
   );
+
+  const tributePayments: TributePayment[] = [];
+  if (!diplomacy) return { stockpiles, tributePayments };
+
+  for (const contract of diplomacy.vassalContracts) {
+    const { id, vassalNationId, overlordNationId } = contract;
+    const income = incomes.get(vassalNationId);
+    if (!income || !incomes.has(overlordNationId) || vassalNationId === overlordNationId) continue;
+    if (areNationsAtWar(diplomacy, vassalNationId, overlordNationId)) continue;
+
+    const payer = stockpiles[vassalNationId];
+    const recipient = stockpiles[overlordNationId];
+    const gold = Math.min(payer.gold, Math.floor(income.gold * contract.goldTributeRate * months));
+    const resources: ResourceTotals = {};
+    payer.gold -= gold;
+    recipient.gold += gold;
+    for (const resource of resourceTypes) {
+      const amount = Math.min(payer.resources[resource] ?? 0,
+        Math.floor((income.resources[resource] ?? 0) * contract.resourceTributeRate * months));
+      if (amount <= 0) continue;
+      resources[resource] = amount;
+      payer.resources[resource] = (payer.resources[resource] ?? 0) - amount;
+      recipient.resources[resource] = (recipient.resources[resource] ?? 0) + amount;
+    }
+    if (gold > 0 || Object.keys(resources).length > 0) {
+      tributePayments.push({ contractId: id, vassalNationId, overlordNationId, gold, resources });
+    }
+  }
+  return { stockpiles, tributePayments };
 }
 
 function addResourceTotals(

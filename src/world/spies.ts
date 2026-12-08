@@ -143,7 +143,7 @@ function assignSpyMissions(
   world: World,
   currentMonth: number,
 ) {
-  let operations = spyNetwork.operations.map((operation) => ({ ...operation }));
+  const operations = spyNetwork.operations.map((operation) => ({ ...operation }));
   let reports = spyNetwork.intelligenceReports.map((report) => ({ ...report }));
   const events: GameEvent[] = [];
 
@@ -158,44 +158,21 @@ function assignSpyMissions(
       (operation) => operation.ownerNationId === nation.id && operation.status !== "expired",
     );
     const retainedOperationIds = new Set<string>();
+    const retainedSpyIds = new Set<string>();
+    const newMissions: SpyMissionIntent[] = [];
 
-    desiredMissions.forEach((mission, index) => {
+    for (const mission of desiredMissions) {
       const existing = activeOperations.find((operation) =>
-        !retainedOperationIds.has(operation.id) && sameMission(operation, mission),
+        !retainedSpyIds.has(operation.spyId) && sameMission(operation, mission),
       );
       if (existing) {
         existing.expiresAtMonth = currentMonth + missionReviewMonths;
         retainedOperationIds.add(existing.id);
-        return;
+        retainedSpyIds.add(existing.spyId);
+      } else {
+        newMissions.push(mission);
       }
-
-      const spy = nationSpies[index];
-      if (!spy) {
-        return;
-      }
-      const replaced = activeOperations.find((operation) => operation.spyId === spy.id);
-      if (replaced) {
-        replaced.status = "expired";
-        replaced.expiresAtMonth = currentMonth;
-        reports = reports.map((report) =>
-          report.operationId === replaced.id && report.expiresAtMonth === undefined
-            ? { ...report, expiresAtMonth: currentMonth + staleIntelligenceMonths }
-            : report,
-        );
-      }
-
-      const operation = buildOperation(spy, mission, currentMonth);
-      operations.push(operation);
-      retainedOperationIds.add(operation.id);
-      events.push(buildSpyEvent({
-        currentMonth,
-        description: `${nation.name} dispatched a spy to ${nationName(world, operation.targetNationId)} for ${formatSpyMissionPolicy(operation.policy).toLowerCase()}.`,
-        id: `event-spy-dispatched-${operation.id}`,
-        kind: "spy_dispatched",
-        nationIds: uniqueNationIds([operation.ownerNationId, operation.targetNationId, operation.secondaryTargetNationId]),
-        title: "Spy Dispatched",
-      }));
-    });
+    }
 
     for (const operation of activeOperations) {
       if (retainedOperationIds.has(operation.id)) {
@@ -209,6 +186,22 @@ function assignSpyMissions(
           : report,
       );
     }
+
+    const availableSpies = nationSpies.filter((spy) => !retainedSpyIds.has(spy.id));
+    for (const [index, spy] of availableSpies.entries()) {
+      const mission = newMissions[index];
+      if (!mission) break;
+      const operation = buildOperation(spy, mission, currentMonth);
+      operations.push(operation);
+      events.push(buildSpyEvent({
+        currentMonth,
+        description: `${nation.name} dispatched a spy to ${nationName(world, operation.targetNationId)} for ${formatSpyMissionPolicy(operation.policy).toLowerCase()}.`,
+        id: `event-spy-dispatched-${operation.id}`,
+        kind: "spy_dispatched",
+        nationIds: uniqueNationIds([operation.ownerNationId, operation.targetNationId, operation.secondaryTargetNationId]),
+        title: "Spy Dispatched",
+      }));
+    }
   }
 
   return {
@@ -216,7 +209,7 @@ function assignSpyMissions(
     spyNetwork: {
       ...spyNetwork,
       intelligenceReports: reports,
-      operations,
+      operations: operations.filter((operation) => operation.status !== "expired"),
     },
   };
 }
@@ -328,7 +321,8 @@ function refreshOperationStatuses(spyNetwork: SpyNetwork, currentMonth: number):
   };
 }
 
-function pruneDefeatedSpyNetwork(spyNetwork: SpyNetwork, world: World, currentMonth: number): SpyNetwork {
+/** 只保留存续国家的在途或执行中任务。过期任务的历史可在事件日志查看。 */
+export function pruneDefeatedSpyNetwork(spyNetwork: SpyNetwork, world: World, currentMonth: number): SpyNetwork {
   return {
     spies: spyNetwork.spies.filter((spy) => isNationActive(world, spy.nationId)),
     intelligenceReports: spyNetwork.intelligenceReports.filter((report) =>
@@ -336,13 +330,11 @@ function pruneDefeatedSpyNetwork(spyNetwork: SpyNetwork, world: World, currentMo
       isNationActive(world, report.targetNationId) &&
       (report.expiresAtMonth === undefined || report.expiresAtMonth > currentMonth),
     ),
-    operations: spyNetwork.operations.map((operation) => {
-      const stillValid =
-        isNationActive(world, operation.ownerNationId) &&
-        isNationActive(world, operation.targetNationId) &&
-        (!operation.secondaryTargetNationId || isNationActive(world, operation.secondaryTargetNationId));
-      return stillValid ? operation : { ...operation, expiresAtMonth: currentMonth, status: "expired" as const };
-    }),
+    operations: spyNetwork.operations.filter((operation) =>
+      operation.status !== "expired" && isNationActive(world, operation.ownerNationId) &&
+      isNationActive(world, operation.targetNationId) &&
+      (!operation.secondaryTargetNationId || isNationActive(world, operation.secondaryTargetNationId)),
+    ),
   };
 }
 

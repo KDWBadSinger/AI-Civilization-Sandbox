@@ -10,7 +10,10 @@ export type NewGameSettings = {
 
 type MainMenuProps = {
   language: Language;
+  continueLabel?: string;
+  status: string;
   onChangeLanguage: (language: Language) => void;
+  onContinue: () => void;
   onStartGame: (settings: NewGameSettings) => void;
 };
 
@@ -19,7 +22,10 @@ const DEFAULT_SEED = "observer-world-001";
 /** 渲染游戏标题、语言选择和新世界创建流程。 */
 export function MainMenu({
   language,
+  continueLabel,
+  status,
   onChangeLanguage,
+  onContinue,
   onStartGame,
 }: MainMenuProps) {
   const [isCreatingWorld, setIsCreatingWorld] = useState(false);
@@ -133,6 +139,15 @@ export function MainMenu({
           </form>
         ) : (
           <nav className="mainMenuActions" aria-label="Main Menu Actions">
+            {continueLabel && (
+              <button className="menuPrimaryButton continueGameButton" onClick={onContinue} type="button">
+                <span className="continueGameText">
+                  <strong>Continue Game</strong>
+                  <small>{continueLabel}</small>
+                </span>
+                <span aria-hidden="true">→</span>
+              </button>
+            )}
             <button className="menuPrimaryButton" onClick={() => setIsCreatingWorld(true)} type="button">
               Start Game
               <span aria-hidden="true">→</span>
@@ -162,6 +177,7 @@ export function MainMenu({
             </div>
           </nav>
         )}
+        {status && <p className="menuSaveStatus" role="status">{status}</p>}
       </div>
     </section>
   );

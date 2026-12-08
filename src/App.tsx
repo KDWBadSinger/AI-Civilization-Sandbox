@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { type MapMode, WorldMap } from "./components/WorldMap";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { DecisionBriefing } from "./components/DecisionBriefing";
+import type { MapMode } from "./components/WorldMap";
 import { MainMenu, type NewGameSettings } from "./components/MainMenu";
 import { NationModelConfiguration } from "./components/NationModelConfiguration";
+import { ObserverToolbar, type SimulationSpeed } from "./components/ObserverToolbar";
 import { buildDemoWorld } from "./world/buildDemoWorld";
-import { calculateCityEconomy, calculateNationCityEconomy } from "./world/cityEconomy";
+import { calculateCityEconomy, calculateNationCityEconomy, maximumCityLevel } from "./world/cityEconomy";
 import {
-  evaluateDiplomaticProposalsWithEvents,
-  executeDiplomacyPoliciesWithEvents,
   formatProposalType,
   getNationDiplomacySummary,
   getOtherTreatyNationId,
@@ -15,11 +15,13 @@ import {
 import { addYield, formatResourceName, getTileMonthlyYield, type ResourceTotals } from "./world/economy";
 import {
   filterEventsForNation,
+  eventCategories,
+  getEventCategory,
   sortEventsNewestFirst,
+  type EventCategory,
   type GameEvent,
 } from "./world/events";
 import {
-  advanceNationPolicies,
   type NationPolicyState,
 } from "./world/policyAI";
 import {
@@ -30,11 +32,10 @@ import {
   type NationRelations,
 } from "./world/relationships";
 import {
-  calculateNationMonthlyIncome,
   type NationStockpile,
+  type TributePayment,
 } from "./world/settlement";
 import {
-  advanceSpyNetwork,
   formatSpyMissionPolicy,
   getNationSpySummary,
   type NationSpySummary,
@@ -60,16 +61,20 @@ import {
 } from "./world/turnSimulation";
 import { isNationDefeated } from "./world/nationStatus";
 import { localizeText, type Language } from "./world/localization";
+import { loadGame, saveGame, type SavedGame } from "./world/savedGame";
 
 let world = buildDemoWorld();
-const mapModes: { id: MapMode; label: string }[] = [
-  { id: "political", label: "Political" },
-  { id: "terrain", label: "Terrain" },
-  { id: "resources", label: "Resources" },
-];
-const speedOptions = [1, 2, 5] as const;
-type SimulationSpeed = (typeof speedOptions)[number];
+const WorldMap = lazy(() => import("./components/WorldMap").then((module) => ({ default: module.WorldMap })));
 type AppSurface = "configuration" | "menu" | "world";
+
+function readSaveLabel() {
+  try {
+    const save = loadGame(window.localStorage);
+    return { label: save ? `${save.world.seed} · ${formatWorldTime(save.simulation.elapsedMonths)}` : undefined, status: "" };
+  } catch {
+    return { label: undefined, status: "The local save could not be read." };
+  }
+}
 
 function buildAppShellClassName(isPanelOpen: boolean, isEventPanelOpen: boolean) {
   return [
@@ -83,15 +88,20 @@ function buildAppShellClassName(isPanelOpen: boolean, isEventPanelOpen: boolean)
 
 export default function App() {
   const appRootRef = useRef<HTMLElement>(null);
+  const eventPanelRef = useRef<HTMLElement>(null);
+  const sidePanelRef = useRef<HTMLElement>(null);
   const [language, setLanguage] = useState<Language>("zh");
   const [activeSurface, setActiveSurface] = useState<AppSurface>("menu");
-  const [worldRevision, setWorldRevision] = useState(0);
+  const [saveInfo, setSaveInfo] = useState(readSaveLabel);
+  const [hasLiveGame, setHasLiveGame] = useState(false);
+  const [status, setStatus] = useState("");
   const [mapMode, setMapMode] = useState<MapMode>("political");
   const [isRunning, setIsRunning] = useState(false);
   const [speed, setSpeed] = useState<SimulationSpeed>(1);
   const [eventLogMode, setEventLogMode] = useState<"nation" | "overview">("overview");
+  const [eventCategory, setEventCategory] = useState<EventCategory | "all">("all");
   const [eventNationId, setEventNationId] = useState<string | undefined>();
-  const [isEventPanelOpen, setIsEventPanelOpen] = useState(true);
+  const [isEventPanelOpen, setIsEventPanelOpen] = useState(() => !window.matchMedia("(max-width: 760px)").matches);
   const [isPanelOpen, setIsPanelOpen] = useState(true);
   const [simulation, setSimulation] = useState<SimulationState>(() => createInitialSimulationState(world));
   const simulationRef = useRef(simulation);
@@ -113,16 +123,16 @@ export default function App() {
     () => formatWorldTime(simulation.elapsedMonths),
     [simulation.elapsedMonths],
   );
-  const overviewEvents = useMemo(() => sortEventsNewestFirst(simulation.events).slice(0, 80), [simulation.events]);
+  const overviewEvents = useMemo(() => sortEventsNewestFirst(simulation.events), [simulation.events]);
   const nationEvents = useMemo(
     () => eventNationId
-      ? filterEventsForNation(simulation.events, eventNationId, Math.max(0, simulation.elapsedMonths - 24)).slice(0, 20)
+      ? filterEventsForNation(simulation.events, eventNationId, Math.max(0, simulation.elapsedMonths - 24))
       : [],
     [eventNationId, simulation.elapsedMonths, simulation.events],
   );
   const selectedEventNation = useMemo(
     () => eventNationId ? world.nationById.get(eventNationId) : undefined,
-    [eventNationId],
+    [eventNationId, world],
   );
   const visibleArmyGroups = useMemo(
     () => getAllArmyGroups(simulation.military),
@@ -130,7 +140,7 @@ export default function App() {
   );
   const selectedProvinceStats = useMemo(
     () => buildProvinceStats(selectedProvinceId),
-    [selectedProvinceId, worldRevision],
+    [selectedProvinceId, simulation.mapRevision, world],
   );
   const selectedNationStats = useMemo(
     () => buildNationStats(
@@ -148,8 +158,9 @@ export default function App() {
   );
   const selectedCityStats = useMemo(
     () => buildCityStats(selectedCityId),
-    [selectedCityId],
+    [selectedCityId, simulation],
   );
+  const activeNationCount = world.nations.filter((nation) => !isNationDefeated(world, nation.id)).length;
 
   const runNextTurn = useCallback(async () => {
     if (turnInProgressRef.current) {
@@ -161,17 +172,19 @@ export default function App() {
       const next = await advanceSimulationTurn(world, simulationRef.current, undefined, setTurnProgress);
       simulationRef.current = next;
       setSimulation(next);
-      setTurnProgress({
-        turnNumber: next.elapsedMonths + 1,
-        completedNationIds: [],
-        totalNations: world.nations.length,
-        phase: "idle",
-      });
+      setStatus((current) => current === "The turn could not be completed." ? "" : current);
     } catch (error) {
       console.error("国家回合执行失败，本回合未推进：", error);
       setIsRunning(false);
+      setStatus("The turn could not be completed.");
     } finally {
       turnInProgressRef.current = false;
+      setTurnProgress({
+        turnNumber: simulationRef.current.elapsedMonths + 1,
+        completedNationIds: [],
+        totalNations: world.nations.filter((nation) => !isNationDefeated(world, nation.id)).length,
+        phase: "idle",
+      });
     }
   }, []);
 
@@ -203,6 +216,7 @@ export default function App() {
       setSelectedCityId(undefined);
       setCityReturnNationId(undefined);
       setSelectedNationId(undefined);
+      setIsPanelOpen(true);
     }
   }, []);
   const handleSelectCity = useCallback((cityId: string, returnNationId?: string) => {
@@ -215,12 +229,33 @@ export default function App() {
     setCityReturnNationId(returnNationId);
     setSelectedNationId(undefined);
     setSelectedProvinceId(city.provinceId);
+    setIsPanelOpen(true);
   }, []);
   const handleSelectNation = useCallback((nationId: string) => {
     setSelectedCityId(undefined);
     setCityReturnNationId(undefined);
     setSelectedNationId(nationId);
+    setIsPanelOpen(true);
   }, []);
+
+  const handleInspectEventNation = (nationId: string) => {
+    handleSelectNation(nationId);
+    window.requestAnimationFrame(() => {
+      if (window.matchMedia("(max-width: 760px)").matches) sidePanelRef.current?.scrollIntoView({ block: "nearest" });
+      sidePanelRef.current?.querySelector<HTMLElement>(".nationDetailHeader h1")?.focus({ preventScroll: true });
+    });
+  };
+
+  const handleOpenNationLog = (nationId: string) => {
+    setEventLogMode("nation");
+    setEventNationId(nationId);
+    setEventCategory("all");
+    setIsEventPanelOpen(true);
+    window.requestAnimationFrame(() => {
+      if (window.matchMedia("(max-width: 760px)").matches) eventPanelRef.current?.scrollIntoView({ block: "nearest" });
+      eventPanelRef.current?.querySelector<HTMLElement>(".eventNationDetailHeader h2")?.focus({ preventScroll: true });
+    });
+  };
   const handleBackFromCity = useCallback(() => {
     setSelectedCityId(undefined);
     if (cityReturnNationId) {
@@ -232,17 +267,12 @@ export default function App() {
     setSelectedNationId(undefined);
   }, [cityReturnNationId]);
 
-  const handleStartGame = useCallback((settings: NewGameSettings) => {
-    const nextWorld = buildDemoWorld(settings.seed, {
-      cityCount: settings.cityCount,
-      nationCount: settings.nationCount,
-    });
-    const nextSimulation = createInitialSimulationState(nextWorld);
+  const openGame = ({ world: nextWorld, simulation: nextSimulation }: SavedGame) => {
     world = nextWorld;
     simulationRef.current = nextSimulation;
     setSimulation(nextSimulation);
     setTurnProgress({
-      turnNumber: 1,
+      turnNumber: nextSimulation.elapsedMonths + 1,
       completedNationIds: [],
       totalNations: nextWorld.nations.length,
       phase: "idle",
@@ -250,13 +280,47 @@ export default function App() {
     setIsRunning(false);
     setEventNationId(undefined);
     setEventLogMode("overview");
+    setEventCategory("all");
     setSelectedCityId(undefined);
     setCityReturnNationId(undefined);
     setSelectedNationId(undefined);
     setSelectedProvinceId(nextWorld.provinces[0]?.id);
-    setWorldRevision((revision) => revision + 1);
+    setMapMode("political");
+    setHasLiveGame(true);
+    setStatus("");
     setActiveSurface("world");
-  }, []);
+  };
+
+  const handleStartGame = (settings: NewGameSettings) => {
+    const nextWorld = buildDemoWorld(settings.seed, settings);
+    openGame({ world: nextWorld, simulation: createInitialSimulationState(nextWorld) });
+  };
+
+  const handleContinue = () => {
+    if (hasLiveGame) {
+      setActiveSurface("world");
+      return;
+    }
+    try {
+      const save = loadGame(window.localStorage);
+      if (save) openGame(save);
+      else setSaveInfo({ label: undefined, status: "The local save could not be read." });
+    } catch {
+      setSaveInfo({ label: undefined, status: "The local save could not be read." });
+    }
+  };
+
+  const handleSave = () => {
+    if (turnInProgressRef.current) return;
+    try {
+      const current = simulationRef.current;
+      saveGame(window.localStorage, { world, simulation: current });
+      setSaveInfo({ label: `${world.seed} · ${formatWorldTime(current.elapsedMonths)}`, status: "" });
+      setStatus("Game saved in this browser.");
+    } catch {
+      setStatus("The game could not be saved in this browser.");
+    }
+  };
 
   return (
     <main
@@ -270,9 +334,12 @@ export default function App() {
     >
       {activeSurface === "menu" ? (
         <MainMenu
+          continueLabel={hasLiveGame ? `${world.seed} · ${worldTime}` : saveInfo.label}
           language={language}
           onChangeLanguage={setLanguage}
+          onContinue={handleContinue}
           onStartGame={handleStartGame}
+          status={saveInfo.status}
         />
       ) : activeSurface === "configuration" ? (
         <NationModelConfiguration
@@ -282,23 +349,44 @@ export default function App() {
         />
       ) : (
         <>
-      <aside className="eventPanel" aria-label="Event log">
+      <ObserverToolbar
+        activeNations={activeNationCount}
+        activeWars={simulation.diplomacy.wars.length}
+        isBusy={turnProgress.phase !== "idle"}
+        isRunning={isRunning}
+        mapMode={mapMode}
+        onChangeMapMode={setMapMode}
+        onChangeSpeed={setSpeed}
+        onMenu={() => { setIsRunning(false); setStatus(""); setActiveSurface("menu"); }}
+        onNextTurn={() => void runNextTurn()}
+        onSave={handleSave}
+        onToggleRunning={() => setIsRunning((running) => !running)}
+        speed={speed}
+        status={turnProgress.phase === "idle" ? status :
+          `Turn ${turnProgress.turnNumber} · ${turnProgress.completedNationIds.length} of ${turnProgress.totalNations} nations completed`}
+        worldTime={worldTime}
+      />
+      <aside className="eventPanel" aria-label="Event log" ref={eventPanelRef}>
         <button
+          aria-expanded={isEventPanelOpen}
           aria-label={isEventPanelOpen ? "Collapse event log" : "Expand event log"}
           className="eventPanelToggle"
           onClick={() => setIsEventPanelOpen((open) => !open)}
           title={isEventPanelOpen ? "Collapse event log" : "Expand event log"}
           type="button"
         >
-          {isEventPanelOpen ? "<" : ">"}
+          <span className="panelToggleArrow" aria-hidden="true">{isEventPanelOpen ? "‹" : "›"}</span>
+          <span className="panelToggleLabel" aria-hidden="true">Event Log</span>
         </button>
         {isEventPanelOpen && (
           <EventLogPanel
+            category={eventCategory}
             eventLogMode={eventLogMode}
             eventNationId={eventNationId}
             nations={world.nations}
             nationEvents={nationEvents}
             onBackToNationList={() => setEventNationId(undefined)}
+            onSelectCategory={setEventCategory}
             onSelectMode={setEventLogMode}
             onSelectNation={setEventNationId}
             overviewEvents={overviewEvents}
@@ -307,40 +395,57 @@ export default function App() {
         )}
       </aside>
       <section className="mapArea" aria-label="World map">
-        <WorldMap
-          world={world}
-          mapMode={mapMode}
-          mapRevision={simulation.mapRevision}
-          armyGroups={visibleArmyGroups}
-          selectedCityId={selectedCityId}
-          selectedProvinceId={selectedProvinceId}
-          onSelectCity={handleSelectCity}
-          onSelectProvince={handleSelectProvince}
-          language={language}
-        />
+        <Suspense fallback={<p className="mapLoading" role="status">Loading world map…</p>}>
+          <WorldMap
+            world={world}
+            mapMode={mapMode}
+            mapRevision={simulation.mapRevision}
+            armyGroups={visibleArmyGroups}
+            selectedCityId={selectedCityId}
+            selectedProvinceId={selectedProvinceId}
+            onSelectCity={handleSelectCity}
+            onSelectProvince={handleSelectProvince}
+            language={language}
+          />
+        </Suspense>
       </section>
-      <aside className="sidePanel" aria-label="World controls">
+      <aside className="sidePanel" aria-label="World controls" ref={sidePanelRef}>
         <button
+          aria-expanded={isPanelOpen}
           aria-label={isPanelOpen ? "Collapse side panel" : "Expand side panel"}
           className="panelToggle"
           onClick={() => setIsPanelOpen((open) => !open)}
           title={isPanelOpen ? "Collapse side panel" : "Expand side panel"}
           type="button"
         >
-          {isPanelOpen ? ">" : "<"}
+          <span className="panelToggleArrow" aria-hidden="true">{isPanelOpen ? "›" : "‹"}</span>
+          <span className="panelToggleLabel" aria-hidden="true">World Observer</span>
         </button>
         {isPanelOpen && (
           <div className="panelContent" key={selectedCityId ?? selectedNationId ?? "overview"}>
             {selectedCityStats ? (
               <CityDetailPanel
+                language={language}
                 stats={selectedCityStats}
                 onBack={handleBackFromCity}
               />
             ) : selectedNationStats ? (
               <NationDetailPanel
+                briefing={(
+                  <DecisionBriefing
+                    events={overviewEvents}
+                    language={language}
+                    nationId={selectedNationStats.nation.id}
+                    onInspectNation={handleInspectEventNation}
+                    onOpenNationLog={() => handleOpenNationLog(selectedNationStats.nation.id)}
+                    world={world}
+                  />
+                )}
                 stats={selectedNationStats}
                 onBack={() => setSelectedNationId(undefined)}
                 onSelectCity={handleSelectCity}
+                tributePayments={simulation.tributePayments.filter((payment) =>
+                  payment.overlordNationId === selectedNationId || payment.vassalNationId === selectedNationId)}
               />
             ) : (
               <>
@@ -362,48 +467,11 @@ export default function App() {
                     }}
                     type="button"
                   >
-                    <span>AI Configuration</span>
-                    <small>Models &amp; personalities</small>
+                    <span translate="no">{language === "zh" ? "模型连接测试" : "Model connection test"}</span>
+                    <small translate="no">{language === "zh" ? "回合由内置 AI 决策" : "Turns use built-in AI"}</small>
                   </button>
                 </header>
-                <section className="timePanel">
-                  <div className="timeReadout">
-                    <span>World Time</span>
-                    <strong>{worldTime}</strong>
-                  </div>
-                  <button
-                    className="primaryControl"
-                    onClick={() => setIsRunning((running) => !running)}
-                    type="button"
-                  >
-                    {isRunning ? "Pause" : "Play"}
-                  </button>
-                  <button className="secondaryControl" disabled={turnProgress.phase !== "idle"} onClick={() => void runNextTurn()} type="button">
-                    Next Turn
-                  </button>
-                  <div className="segmentedControl speedControl" role="group" aria-label="Simulation speed">
-                    {speedOptions.map((option) => (
-                      <button
-                        className={speed === option ? "active" : ""}
-                        key={option}
-                        onClick={() => setSpeed(option)}
-                        type="button"
-                      >
-                        {option}x
-                      </button>
-                    ))}
-                  </div>
-                  <div className="turnProgress" aria-live="polite">
-                    <span>Turn Progress</span>
-                    <strong>
-                      {turnProgress.phase === "idle"
-                        ? `Turn ${simulation.elapsedMonths + 1}`
-                        : turnProgress.phase === "resolving"
-                          ? `Resolving · ${turnProgress.completedNationIds.length} of ${turnProgress.totalNations} nations completed`
-                          : `Waiting for ${world.nationById.get(turnProgress.activeNationId ?? "")?.name ?? "Unknown nation"} · ${turnProgress.completedNationIds.length} of ${turnProgress.totalNations} nations completed`}
-                    </strong>
-                  </div>
-                </section>
+                <DecisionBriefing events={overviewEvents} language={language} onInspectNation={handleInspectEventNation} world={world} />
                 <div className="statGrid">
                   <div>
                     <span>Seed</span>
@@ -428,21 +496,6 @@ export default function App() {
                     <strong>{world.cities.length}</strong>
                   </div>
                 </div>
-                <section className="mapModePanel">
-                  <h2>Map Mode</h2>
-                  <div className="segmentedControl" role="group" aria-label="Map mode">
-                    {mapModes.map((mode) => (
-                      <button
-                        className={mapMode === mode.id ? "active" : ""}
-                        key={mode.id}
-                        onClick={() => setMapMode(mode.id)}
-                        type="button"
-                      >
-                        {mode.label}
-                      </button>
-                    ))}
-                  </div>
-                </section>
                 <section className="legend">
                   <h2>Layers</h2>
                   <p><span className="line dashed" /> Province border</p>
@@ -527,26 +580,32 @@ type NationStats = NonNullable<ReturnType<typeof buildNationStats>>;
 type CityStats = NonNullable<ReturnType<typeof buildCityStats>>;
 
 function EventLogPanel({
+  category,
   eventLogMode,
   eventNationId,
   nations,
   nationEvents,
   onBackToNationList,
+  onSelectCategory,
   onSelectMode,
   onSelectNation,
   overviewEvents,
   selectedEventNation,
 }: {
+  category: EventCategory | "all";
   eventLogMode: "nation" | "overview";
   eventNationId: string | undefined;
   nations: Nation[];
   nationEvents: GameEvent[];
   onBackToNationList: () => void;
+  onSelectCategory: (category: EventCategory | "all") => void;
   onSelectMode: (mode: "nation" | "overview") => void;
   onSelectNation: (nationId: string) => void;
   overviewEvents: GameEvent[];
   selectedEventNation: Nation | undefined;
 }) {
+  const sourceEvents = eventLogMode === "overview" ? overviewEvents : nationEvents;
+  const matchingEvents = category === "all" ? sourceEvents : sourceEvents.filter((event) => getEventCategory(event.kind) === category);
   const handleSelectOverview = () => {
     onBackToNationList();
     onSelectMode("overview");
@@ -565,6 +624,7 @@ function EventLogPanel({
       <div className="segmentedControl eventModeControl" role="group" aria-label="Event log mode">
         <button
           className={eventLogMode === "overview" ? "active" : ""}
+          aria-pressed={eventLogMode === "overview"}
           onClick={handleSelectOverview}
           type="button"
         >
@@ -572,12 +632,22 @@ function EventLogPanel({
         </button>
         <button
           className={eventLogMode === "nation" ? "active" : ""}
+          aria-pressed={eventLogMode === "nation"}
           onClick={handleSelectNationMode}
           type="button"
         >
           Nation
         </button>
       </div>
+      {(eventLogMode === "overview" || selectedEventNation) && (
+        <label className="eventFilter">
+          <span>Event Type</span>
+          <select value={category} onChange={(event) => onSelectCategory(event.target.value as EventCategory | "all")}>
+            <option value="all">All Events</option>
+            {Object.entries(eventCategories).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          </select>
+        </label>
+      )}
       {eventLogMode === "nation" && !selectedEventNation && (
         <section className="eventNationSelector">
           <h2>Nation</h2>
@@ -599,10 +669,10 @@ function EventLogPanel({
       {eventLogMode === "overview" && (
         <section className="eventListSection">
           <div className="sectionTitleRow">
-            <h2>Recent Major Events</h2>
-            <span>{overviewEvents.length}</span>
+            <h2>Recent Events</h2>
+            <span>{Math.min(matchingEvents.length, 80)}/{matchingEvents.length}</span>
           </div>
-          <EventRows events={overviewEvents} />
+          <EventRows events={matchingEvents.slice(0, 80)} />
         </section>
       )}
       {eventLogMode === "nation" && selectedEventNation && (
@@ -615,15 +685,15 @@ function EventLogPanel({
             <span style={{ borderColor: selectedEventNation.color }} />
             <div>
               <p className="eyebrow">Nation</p>
-              <h2>{selectedEventNation.name}</h2>
+              <h2 tabIndex={-1}>{selectedEventNation.name}</h2>
             </div>
           </header>
           <section className="eventListSection">
             <div className="sectionTitleRow">
               <h2>Last 2 Years</h2>
-              <span>{nationEvents.length}/20</span>
+              <span>{Math.min(matchingEvents.length, 20)}/{matchingEvents.length}</span>
             </div>
-            <EventRows events={nationEvents} />
+            <EventRows events={matchingEvents.slice(0, 20)} />
           </section>
         </section>
       )}
@@ -633,7 +703,7 @@ function EventLogPanel({
 
 function EventRows({ events }: { events: GameEvent[] }) {
   if (events.length === 0) {
-    return <p className="emptyState">No major events yet</p>;
+    return <p className="emptyState">No matching events</p>;
   }
 
   return (
@@ -652,12 +722,17 @@ function EventRows({ events }: { events: GameEvent[] }) {
 }
 
 function CityDetailPanel({
+  language,
   onBack,
   stats,
 }: {
+  language: Language;
   onBack: () => void;
   stats: CityStats;
 }) {
+  const zh = language === "zh";
+  const cityLevelLabel = zh ? "城市等级" : "City level";
+
   return (
     <section className="cityDetail">
       <button className="backButton" onClick={onBack} type="button">
@@ -682,7 +757,7 @@ function CityDetailPanel({
           <strong className="smallStat">{formatInteger(stats.economy.monthlyGold)}/mo</strong>
         </div>
         <div>
-          <span>Army</span>
+          <span translate="no">{zh ? "征兵潜力" : "Recruitment potential"}</span>
           <strong className="smallStat">{formatInteger(stats.economy.army)}</strong>
         </div>
         <div>
@@ -690,31 +765,32 @@ function CityDetailPanel({
           <strong className="smallStat">Lv {stats.economy.defense}</strong>
         </div>
       </div>
-      <section className="buildingSection">
+      <section className="cityDevelopment" translate="no">
         <div className="sectionTitleRow">
-          <h2>Building Slots</h2>
-          <span>{stats.buildingSlots} slots</span>
+          <h2>{zh ? "城市建设" : "City Development"}</h2>
+          <span>{cityLevelLabel} {stats.city.level}/{maximumCityLevel}</span>
         </div>
-        <div className="buildingSlotGrid">
-          {Array.from({ length: stats.buildingSlots }, (_, index) => (
-            <div className="buildingSlot" key={index}>
-              Empty
-            </div>
-          ))}
-        </div>
+        <meter aria-label={cityLevelLabel} min={0} max={maximumCityLevel} value={stats.city.level} />
+        <p>{stats.city.level >= maximumCityLevel
+          ? (zh ? "已达到等级上限。国家仍可投资促进人口增长。" : "Maximum level reached. The nation can still invest in population growth.")
+          : (zh ? "AI 会用国库的金币和资源升级城市。" : "The AI spends national gold and resources on city upgrades.")}</p>
       </section>
     </section>
   );
 }
 
 function NationDetailPanel({
+  briefing,
   onBack,
   onSelectCity,
   stats,
+  tributePayments,
 }: {
+  briefing: React.ReactNode;
   onBack: () => void;
   onSelectCity: (cityId: string, returnNationId?: string) => void;
   stats: NationStats;
+  tributePayments: TributePayment[];
 }) {
   if (stats.isDefeated) {
     const victor = stats.defeatRecord ? world.nationById.get(stats.defeatRecord.victorNationId) : undefined;
@@ -728,7 +804,7 @@ function NationDetailPanel({
           <span style={{ backgroundColor: stats.nation.color }} />
           <div>
             <p className="eyebrow">Defeated Nation</p>
-            <h1>{stats.nation.name}</h1>
+            <h1 tabIndex={-1}>{stats.nation.name}</h1>
           </div>
         </header>
         <section className="defeatedNationNotice">
@@ -736,6 +812,7 @@ function NationDetailPanel({
           <p><span>Defeated At</span><strong>{stats.defeatRecord ? formatWorldTime(stats.defeatRecord.defeatedAtMonth) : "Unknown"}</strong></p>
           <p><span>Destroyed By</span><strong>{victor?.name ?? "Unknown"}</strong></p>
         </section>
+        {briefing}
       </section>
     );
   }
@@ -750,9 +827,11 @@ function NationDetailPanel({
         <span style={{ backgroundColor: stats.nation.color }} />
         <div>
           <p className="eyebrow">Nation Detail</p>
-          <h1>{stats.nation.name}</h1>
+          <h1 tabIndex={-1}>{stats.nation.name}</h1>
         </div>
       </header>
+      {briefing}
+      <PolicyPanel monthsUntilReview={stats.monthsUntilPolicyReview} policy={stats.policy} />
       <div className="statGrid">
         <div>
           <span>Capital</span>
@@ -795,10 +874,25 @@ function NationDetailPanel({
           <strong>{stats.spies.deployed.length}/3</strong>
         </div>
       </div>
-      <PolicyPanel monthsUntilReview={stats.monthsUntilPolicyReview} policy={stats.policy} />
       <MilitaryPanel military={stats.military} />
       <SpyNetworkPanel spies={stats.spies} currentMonth={stats.currentMonth} />
       <DiplomacyStatusPanel diplomacy={stats.diplomacy} perspectiveNationId={stats.nation.id} />
+      {tributePayments.length > 0 && (
+        <section className="resourceSummary">
+          <h2>Last Turn’s Tribute</h2>
+          {tributePayments.map((payment) => {
+            const isIncoming = payment.overlordNationId === stats.nation.id;
+            const partner = world.nationById.get(isIncoming ? payment.vassalNationId : payment.overlordNationId);
+            return (
+              <div className="tributePayment" key={payment.contractId}>
+                <strong>{isIncoming ? "Received from" : "Paid to"} {partner?.name ?? "Unknown nation"}</strong>
+                {payment.gold > 0 && <p>{formatInteger(payment.gold)} gold</p>}
+                {Object.keys(payment.resources).length > 0 && <ResourceRows totals={payment.resources} />}
+              </div>
+            );
+          })}
+        </section>
+      )}
       <section className="resourceSummary">
         <h2>Major Cities</h2>
         <CityRows
@@ -1441,7 +1535,6 @@ function buildCityStats(cityId: string | undefined) {
   const economy = calculateCityEconomy(city, world);
 
   return {
-    buildingSlots: city.isCapital ? 12 : 8,
     city,
     economy,
     nation,
@@ -1482,7 +1575,6 @@ function buildNationStats(
     cities.find((city) => city.isCapital);
   const capitalName = capitalCity?.name ?? world.provinceById.get(nation.capitalProvinceId)?.name ?? "Unknown";
   const cityEconomy = calculateNationCityEconomy(nationId, world);
-  const monthlyIncome = calculateNationMonthlyIncome(world, nationId);
   const monthlyOutput: ResourceTotals = {};
   const resourceSiteCounts: ResourceTotals = {};
 
@@ -1505,7 +1597,6 @@ function buildNationStats(
     diplomacy: getNationDiplomacySummary(diplomacy, nationId),
     majorCities: cities.slice(0, 6),
     isDefeated,
-    monthlyIncome,
     monthlyOutput,
     monthsUntilPolicyReview: policy ? Math.max(0, policy.nextDecisionMonth - elapsedMonths) : 0,
     military: getNationWarSummary(diplomacy, military, world, nationId),
@@ -1599,6 +1690,7 @@ function useDomLocalization(rootRef: React.RefObject<HTMLElement | null>, langua
     const attributes = ["aria-label", "title", "placeholder"];
 
     const applyText = (node: Text, comparisonLanguage = language) => {
+      if (node.parentElement?.closest('[translate="no"]')) return;
       const current = node.data;
       const previousSource = sourceTextsRef.current.get(node);
       const previousLocalized = previousSource === undefined ? undefined : localizeText(previousSource, comparisonLanguage, world);
@@ -1611,6 +1703,7 @@ function useDomLocalization(rootRef: React.RefObject<HTMLElement | null>, langua
     };
 
     const applyElement = (element: Element, comparisonLanguage = language) => {
+      if (element.closest('[translate="no"]')) return;
       const stored = sourceAttributesRef.current.get(element) ?? new Map<string, string>();
       for (const attribute of attributes) {
         const current = element.getAttribute(attribute);
@@ -1630,6 +1723,7 @@ function useDomLocalization(rootRef: React.RefObject<HTMLElement | null>, langua
     const applyTree = (node: Node, comparisonLanguage = language) => {
       if (node.nodeType === Node.TEXT_NODE) applyText(node as Text, comparisonLanguage);
       if (node.nodeType === Node.ELEMENT_NODE) {
+        if ((node as Element).closest('[translate="no"]')) return;
         applyElement(node as Element, comparisonLanguage);
         node.childNodes.forEach((child) => applyTree(child, comparisonLanguage));
       }

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Application, Container, Graphics, Text } from "pixi.js";
+import { Application, Assets, Container, Graphics, Sprite, Text, type Texture } from "pixi.js";
 import { getTileMonthlyYield } from "../world/economy";
 import { getLocalizedName, localizeResource, type Language } from "../world/localization";
 import { isNationDefeated } from "../world/nationStatus";
@@ -26,9 +26,25 @@ type ResourceTooltip = {
   label: string;
 };
 
+type MapScene = {
+  app: Application;
+  world: World;
+  viewport: Container;
+  base: Container;
+  armyPaths: Graphics;
+  armies: Graphics;
+  armyLabels: Container;
+  selection: Graphics;
+};
+
+type DeskBounds = { x: number; y: number; size: number; mapWidth: number; mapHeight: number };
+
 const TILE_SIZE = 14;
-const MIN_SCALE = 0.35;
+const SHEET_MARGIN = 18;
+const MIN_SCALE = 0.08;
 const MAX_SCALE = 4.5;
+const DESK_WIDTH_RATIO = 1.40;
+const commandDeskUrl = new URL("../assets/command-desk.jpg", import.meta.url).href;
 
 const terrainColors = {
   ocean: 0x315f8f,
@@ -60,16 +76,24 @@ export function WorldMap({
   language,
 }: WorldMapProps) {
   const hostRef = useRef<HTMLDivElement>(null);
-  const armyGraphicsRef = useRef<Graphics | null>(null);
-  const armyLabelsRef = useRef<Container | null>(null);
-  const armyPathsRef = useRef<Graphics | null>(null);
-  const selectedLayerRef = useRef<Graphics | null>(null);
+  // React can retain the previous scene during a refresh while Pixi initializes a new canvas.
+  const activeApplicationRef = useRef<Application | null>(null);
+  const modeRef = useRef({ mapMode, language });
+  const [scene, setScene] = useState<MapScene>();
+  const [mapFailed, setMapFailed] = useState(false);
   const tileByCoord = useMemo(
     () => new Map(world.tiles.map((tile) => [`${tile.x},${tile.y}`, tile])),
     [world],
   );
   const [zoom, setZoom] = useState(1);
+  const [minimumZoom, setMinimumZoom] = useState(MIN_SCALE);
   const [resourceTooltip, setResourceTooltip] = useState<ResourceTooltip | undefined>();
+  const deskBounds = useMemo(() => getDeskBounds(world), [world]);
+
+  useEffect(() => {
+    modeRef.current = { mapMode, language };
+    setResourceTooltip(undefined);
+  }, [mapMode, language]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -87,40 +111,47 @@ export function WorldMap({
       await pixiApp.init({
         antialias: true,
         autoDensity: true,
-        background: "#132028",
-        resizeTo: host,
-        resolution: window.devicePixelRatio || 1,
+        autoStart: false,
+        backgroundAlpha: 0,
+        resolution: Math.min(window.devicePixelRatio || 1, 2),
       });
 
       if (disposed) {
-        pixiApp.destroy(true);
+        pixiApp.destroy(true, { children: true });
         return;
       }
 
       app = pixiApp;
+      activeApplicationRef.current = pixiApp;
       host.appendChild(pixiApp.canvas);
       syncRendererSize(pixiApp, host);
 
       const viewport = new Container();
       pixiApp.stage.addChild(viewport);
 
-      drawWorld(viewport, world, mapMode, tileByCoord, language);
+      const desk = new Container({ eventMode: "none" });
+      const wood = new Graphics().rect(deskBounds.x, deskBounds.y, deskBounds.size, deskBounds.size).fill(0x3a251a);
+      desk.addChild(wood);
+      const base = new Container();
       const armyPaths = new Graphics();
       const armies = new Graphics();
       const armyLabels = new Container();
-      armyPathsRef.current = armyPaths;
-      armyGraphicsRef.current = armies;
-      armyLabelsRef.current = armyLabels;
-      viewport.addChild(armyPaths, armies, armyLabels);
-      if (mapMode === "political") {
-        drawArmyGroups(armies, armyPaths, armyLabels, world, armyGroups);
-      }
-      const selectedLayer = new Graphics();
-      selectedLayerRef.current = selectedLayer;
-      viewport.addChild(selectedLayer);
-      drawSelectedProvince(selectedLayer, selectedProvinceId, tileByCoord);
-      drawSelectedCity(selectedLayer, selectedCityId, world);
-      setZoom(centerWorld(pixiApp, viewport, world));
+      const selection = new Graphics();
+      viewport.addChild(desk, createMapSheet(world), base, armyPaths, armies, armyLabels, selection);
+      setZoom(centerWorld(pixiApp, viewport, deskBounds));
+      setMinimumZoom(getMinimumCameraScale(pixiApp, deskBounds));
+      setScene({ app: pixiApp, world, viewport, base, armyPaths, armies, armyLabels, selection });
+
+      void Assets.load<Texture>(commandDeskUrl).then((texture) => {
+        if (disposed) return;
+        const background = new Sprite(texture);
+        background.position.set(deskBounds.x, deskBounds.y);
+        background.setSize(deskBounds.size, deskBounds.size);
+        desk.addChild(background);
+        pixiApp.render();
+      }).catch((error: unknown) => {
+        if (!disposed) console.warn("Unable to load the command desk; using the default surface.", error);
+      });
 
       let dragging = false;
       let lastPointer = { x: 0, y: 0 };
@@ -130,6 +161,7 @@ export function WorldMap({
       pixiApp.stage.hitArea = pixiApp.screen;
 
       pixiApp.stage.on("pointerdown", (event) => {
+        if (event.button !== 0 || dragging) return;
         dragging = true;
         lastPointer = { x: event.global.x, y: event.global.y };
         dragStart = lastPointer;
@@ -137,7 +169,8 @@ export function WorldMap({
 
       pixiApp.stage.on("pointermove", (event) => {
         if (!dragging) {
-          const tooltip = getResourceTooltip(event.global, viewport, tileByCoord, mapMode, language);
+          const { mapMode: activeMode, language: activeLanguage } = modeRef.current;
+          const tooltip = getResourceTooltip(event.global, viewport, tileByCoord, activeMode, activeLanguage);
           setResourceTooltip(tooltip);
           return;
         }
@@ -146,13 +179,15 @@ export function WorldMap({
         const dx = event.global.x - lastPointer.x;
         const dy = event.global.y - lastPointer.y;
         viewport.position.set(viewport.x + dx, viewport.y + dy);
+        keepDeskInView(pixiApp, viewport, deskBounds);
+        pixiApp.render();
         lastPointer = { x: event.global.x, y: event.global.y };
       });
 
       const endDrag = (event?: { global: { x: number; y: number } }) => {
         if (event && dragging && distance(dragStart.x, dragStart.y, event.global.x, event.global.y) < 4) {
           const local = viewport.toLocal(event.global);
-          const cityId = mapMode === "political" ? cityAtPoint(local.x, local.y, world) : undefined;
+          const cityId = modeRef.current.mapMode === "political" ? cityAtPoint(local.x, local.y, world) : undefined;
           if (cityId) {
             onSelectCity(cityId);
             dragging = false;
@@ -169,7 +204,8 @@ export function WorldMap({
       };
 
       pixiApp.stage.on("pointerup", endDrag);
-      pixiApp.stage.on("pointerupoutside", endDrag);
+      pixiApp.stage.on("pointerupoutside", () => endDrag());
+      pixiApp.stage.on("pointercancel", () => endDrag());
 
       const handleWheel = (event: WheelEvent) => {
         event.preventDefault();
@@ -178,20 +214,9 @@ export function WorldMap({
           x: event.clientX - bounds.left,
           y: event.clientY - bounds.top,
         };
-        const beforeZoom = viewport.toLocal(pointer);
-        const nextScale = clamp(
-          viewport.scale.x * (event.deltaY > 0 ? 0.9 : 1.1),
-          MIN_SCALE,
-          MAX_SCALE,
-        );
-
-        viewport.scale.set(nextScale);
-        setZoom(nextScale);
-        const afterZoom = viewport.toGlobal(beforeZoom);
-        viewport.position.set(
-          viewport.x + pointer.x - afterZoom.x,
-          viewport.y + pointer.y - afterZoom.y,
-        );
+        setResourceTooltip(undefined);
+        setZoom(zoomAt(pixiApp, viewport, deskBounds, pointer, event.deltaY > 0 ? 0.9 : 1.1));
+        pixiApp.render();
       };
 
       const handleMouseLeave = () => setResourceTooltip(undefined);
@@ -202,8 +227,18 @@ export function WorldMap({
       resizeObserver = new ResizeObserver(() => {
         window.cancelAnimationFrame(resizeFrame);
         resizeFrame = window.requestAnimationFrame(() => {
+          const { width, height } = pixiApp.screen;
           syncRendererSize(pixiApp, host);
+          viewport.position.set(viewport.x + (pixiApp.screen.width - width) / 2, viewport.y + (pixiApp.screen.height - height) / 2);
+          const currentMinimumZoom = getMinimumCameraScale(pixiApp, deskBounds);
+          setMinimumZoom(currentMinimumZoom);
+          if (viewport.scale.x < currentMinimumZoom) {
+            setZoom(zoomAt(pixiApp, viewport, deskBounds, { x: pixiApp.screen.width / 2, y: pixiApp.screen.height / 2 }, 1));
+          } else {
+            keepDeskInView(pixiApp, viewport, deskBounds);
+          }
           pixiApp.stage.hitArea = pixiApp.screen;
+          pixiApp.render();
         });
       });
       resizeObserver.observe(host);
@@ -215,8 +250,15 @@ export function WorldMap({
     };
 
     let cleanupWheel: (() => void) | undefined;
-    setup().then((cleanup) => {
-      cleanupWheel = cleanup;
+    setMapFailed(false);
+    void setup().then((cleanup) => {
+      if (disposed) cleanup?.();
+      else cleanupWheel = cleanup;
+    }).catch((error: unknown) => {
+      if (!disposed) {
+        console.error("地图渲染初始化失败", error);
+        setMapFailed(true);
+      }
     });
 
     return () => {
@@ -224,53 +266,96 @@ export function WorldMap({
       window.cancelAnimationFrame(resizeFrame);
       cleanupWheel?.();
       resizeObserver?.disconnect();
-      armyGraphicsRef.current = null;
-      armyLabelsRef.current = null;
-      armyPathsRef.current = null;
-      selectedLayerRef.current = null;
-      if (app?.canvas.parentElement === host) {
-        host.removeChild(app.canvas);
-      }
+      if (activeApplicationRef.current === app) activeApplicationRef.current = null;
       app?.destroy(true, { children: true });
     };
-  }, [world, mapMode, mapRevision, onSelectCity, onSelectProvince, tileByCoord, language]);
+  }, [world, onSelectCity, onSelectProvince, tileByCoord, deskBounds]);
 
   useEffect(() => {
-    const armies = armyGraphicsRef.current;
-    const armyPaths = armyPathsRef.current;
-    const armyLabels = armyLabelsRef.current;
-    if (!armies || !armyPaths || !armyLabels) {
-      return;
-    }
+    if (scene?.world !== world || scene.app !== activeApplicationRef.current) return;
+    for (const layer of scene.base.removeChildren()) layer.destroy({ children: true });
+    drawWorld(scene.base, world, mapMode, tileByCoord, language);
+    scene.app.render();
+  }, [scene, world, mapMode, mapRevision, tileByCoord, language]);
+
+  useEffect(() => {
+    if (scene?.world !== world || scene.app !== activeApplicationRef.current) return;
+    const { armies, armyPaths, armyLabels } = scene;
 
     armies.clear();
     armyPaths.clear();
-    armyLabels.removeChildren();
+    for (const label of armyLabels.removeChildren()) label.destroy();
     if (mapMode === "political") {
       drawArmyGroups(armies, armyPaths, armyLabels, world, armyGroups);
     }
-  }, [armyGroups, mapMode, world]);
+    scene.app.render();
+  }, [scene, armyGroups, mapMode, mapRevision, world]);
 
   useEffect(() => {
-    const selectedLayer = selectedLayerRef.current;
-    if (!selectedLayer) {
-      return;
-    }
+    if (scene?.world !== world || scene.app !== activeApplicationRef.current) return;
+    scene.selection.clear();
+    drawSelectedProvince(scene.selection, selectedProvinceId, tileByCoord);
+    drawSelectedCity(scene.selection, selectedCityId, world);
+    scene.app.render();
+  }, [scene, selectedCityId, selectedProvinceId, tileByCoord, world, mapRevision]);
 
-    selectedLayer.clear();
-    drawSelectedProvince(selectedLayer, selectedProvinceId, tileByCoord);
-    drawSelectedCity(selectedLayer, selectedCityId, world);
-  }, [selectedCityId, selectedProvinceId, tileByCoord, world]);
+  const changeZoom = (factor?: number) => {
+    if (scene?.world !== world || scene.app !== activeApplicationRef.current) return;
+    const { app, viewport } = scene;
+    setZoom(factor === undefined ? centerWorld(app, viewport, deskBounds)
+      : zoomAt(app, viewport, deskBounds, { x: app.screen.width / 2, y: app.screen.height / 2 }, factor));
+    setResourceTooltip(undefined);
+    app.render();
+  };
 
   return (
     <div className="worldMap" ref={hostRef}>
-      <div className="mapHint">{language === "zh" ? "拖动平移 / 滚轮缩放" : "Drag to pan / Wheel to zoom"} / {Math.round(zoom * 100)}%</div>
+      {mapFailed && <p className="mapFailure" role="status">Map rendering is unavailable.</p>}
+      <div className="mapNavigation" role="group" aria-label="Map navigation">
+        <button aria-label="Zoom out" disabled={!scene || zoom <= minimumZoom} onClick={() => changeZoom(0.8)} type="button">−</button>
+        <button aria-label="Zoom in" disabled={!scene || zoom >= MAX_SCALE} onClick={() => changeZoom(1.25)} type="button">+</button>
+        <button aria-label="Fit Map" disabled={!scene} onClick={() => changeZoom()} type="button">
+          <span className="mapFitLabel">Fit Map</span>
+          <span className="mapFitIcon" aria-hidden="true">⛶</span>
+        </button>
+      </div>
+      <div className="mapHint"><span className="mapHintInstructions">Drag to pan / Wheel to zoom</span>{Math.round(zoom * 100)}%</div>
       {resourceTooltip && (
         <div className="resourceTooltip" style={{ left: resourceTooltip.x, top: resourceTooltip.y }}>
           {resourceTooltip.label}
         </div>
       )}
     </div>
+  );
+}
+
+function zoomAt(app: Application, viewport: Container, desk: DeskBounds, pointer: { x: number; y: number }, factor: number) {
+  const before = viewport.toLocal(pointer);
+  const scale = clamp(viewport.scale.x * factor, getMinimumCameraScale(app, desk), MAX_SCALE);
+  viewport.scale.set(scale);
+  const after = viewport.toGlobal(before);
+  viewport.position.set(viewport.x + pointer.x - after.x, viewport.y + pointer.y - after.y);
+  keepDeskInView(app, viewport, desk);
+  return scale;
+}
+
+function getDeskBounds(world: World): DeskBounds {
+  const mapWidth = world.width * TILE_SIZE;
+  const mapHeight = world.height * TILE_SIZE;
+  const size = Math.max(mapWidth, mapHeight) * DESK_WIDTH_RATIO;
+  return { x: (mapWidth - size) / 2, y: (mapHeight - size) / 2, size, mapWidth, mapHeight };
+}
+
+/** Keep a portion of the desk reachable when the camera is panned near its edges. */
+function keepDeskInView(app: Application, viewport: Container, desk: DeskBounds) {
+  const scale = viewport.scale.x;
+  const { width, height } = app.screen;
+  const horizontalMargin = Math.min(width * 0.14, desk.size * scale * 0.22);
+  const verticalMargin = Math.min(height * 0.14, desk.size * scale * 0.22);
+
+  viewport.position.set(
+    clamp(viewport.x, horizontalMargin - (desk.x + desk.size) * scale, width - horizontalMargin - desk.x * scale),
+    clamp(viewport.y, verticalMargin - (desk.y + desk.size) * scale, height - verticalMargin - desk.y * scale),
   );
 }
 
@@ -311,6 +396,32 @@ function getResourceTooltip(
     y: Math.max(12, globalPoint.y - 36),
     label: `${localizeResource(yieldValue.resource, language)} +${yieldValue.amount}${language === "zh" ? "/月" : "/month"}`,
   };
+}
+
+function createMapSheet(world: World) {
+  const mapWidth = world.width * TILE_SIZE;
+  const mapHeight = world.height * TILE_SIZE;
+  const sheetWidth = mapWidth + SHEET_MARGIN * 2;
+  const sheetHeight = mapHeight + SHEET_MARGIN * 2;
+  const sheet = new Graphics();
+
+  // Layer a broad shadow and a closer contact shadow beneath the paper.
+  for (const [spread, opacity] of [[22, 0.05], [15, 0.07], [9, 0.10], [4, 0.14]] as const) {
+    sheet.roundRect(5 - SHEET_MARGIN - spread, 11 - SHEET_MARGIN - spread,
+      sheetWidth + spread * 2, sheetHeight + spread * 2, 6 + spread)
+      .fill({ color: 0x1b0e06, alpha: opacity });
+  }
+
+  sheet.roundRect(-SHEET_MARGIN + 1, -SHEET_MARGIN + 4, sheetWidth, sheetHeight, 6)
+    .fill(0x9e8057);
+  sheet.roundRect(-SHEET_MARGIN, -SHEET_MARGIN, sheetWidth, sheetHeight, 6)
+    .fill(0xead9b3)
+    .stroke({ color: 0xf7e7c8, width: 2 });
+  sheet.rect(-9, -9, mapWidth + 18, mapHeight + 18)
+    .stroke({ color: 0x8d6b47, width: 1, alpha: 0.62 });
+  sheet.rect(-2, -2, mapWidth + 4, mapHeight + 4).fill(0x6b503a);
+
+  return sheet;
 }
 
 function drawWorld(
@@ -689,18 +800,25 @@ function drawSelectedCity(graphics: Graphics, cityId: string | undefined, world:
     .stroke({ color: 0xffffff, width: 2.4, alpha: 0.98 });
 }
 
-function centerWorld(app: Application, viewport: Container, world: World) {
-  const mapWidth = world.width * TILE_SIZE;
-  const mapHeight = world.height * TILE_SIZE;
-  const scale = Math.min(
-    1.15,
-    Math.max(MIN_SCALE, Math.min(app.screen.width / mapWidth, app.screen.height / mapHeight) * 0.92),
-  );
+function getOverviewScale(app: Application, desk: DeskBounds) {
+  const { width, height } = app.screen;
+  const deskFit = Math.min(width, height) / desk.size * 0.965;
+  const mapFit = Math.min(width / (desk.mapWidth + SHEET_MARGIN * 2), height / (desk.mapHeight + SHEET_MARGIN * 2));
+  // Leave room for the desk instruments on phones while preserving readability in wide, short windows.
+  const mapShare = height < 320 ? (width < 500 ? 0.66 : 0.9) : 0.71;
+  return clamp(Math.max(deskFit, mapFit * mapShare), MIN_SCALE, 1.15);
+}
 
+function getMinimumCameraScale(app: Application, desk: DeskBounds) {
+  return Math.max(MIN_SCALE, getOverviewScale(app, desk) * 0.86);
+}
+
+function centerWorld(app: Application, viewport: Container, desk: DeskBounds) {
+  const scale = getOverviewScale(app, desk);
   viewport.scale.set(scale);
   viewport.position.set(
-    (app.screen.width - mapWidth * scale) / 2,
-    (app.screen.height - mapHeight * scale) / 2,
+    (app.screen.width - desk.mapWidth * scale) / 2,
+    (app.screen.height - desk.mapHeight * scale) / 2,
   );
 
   return scale;
